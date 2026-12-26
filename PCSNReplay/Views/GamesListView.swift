@@ -1,0 +1,293 @@
+import SwiftUI
+
+struct GamesListView: View {
+    @EnvironmentObject var store: AppStore
+    @State private var showingNewGame = false
+    @State private var showingSettings = false
+    @State private var exportedZipURL: URL?
+    @State private var isExportingZip = false
+    @State private var exportError: String?
+
+    private var analyzedCount: Int {
+        store.clips.filter { $0.analysis != nil }.count
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                PCSNStudioBackground()
+
+                ScrollView {
+                    VStack(spacing: 16) {
+                        PCSNHeroMasthead(
+                            gameCount: store.games.count,
+                            clipCount: store.clips.count,
+                            readyCount: analyzedCount
+                        )
+
+                        // Quick Action Strip (New Game + Export All Recordings ZIP)
+                        HStack(spacing: 10) {
+                            Button {
+                                showingNewGame = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "plus.circle.fill")
+                                    Text("New Game")
+                                        .font(.subheadline.bold())
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(PCSNTheme.limeGlowGradient)
+                                .foregroundStyle(PCSNTheme.navy)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .shadow(color: PCSNTheme.lime.opacity(0.28), radius: 8, y: 3)
+                            }
+
+                            Menu {
+                                Button {
+                                    exportAll(includeArtifacts: false)
+                                } label: {
+                                    Label("Recordings Only (.zip)", systemImage: "film.stack")
+                                }
+                                Button {
+                                    exportAll(includeArtifacts: true)
+                                } label: {
+                                    Label("Recordings + Sheets & Reports (.zip)", systemImage: "doc.zipper")
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if isExportingZip {
+                                        ProgressView().tint(PCSNTheme.white)
+                                    } else {
+                                        Image(systemName: "archivebox.fill")
+                                    }
+                                    Text(isExportingZip ? "Zipping…" : "Export ZIP")
+                                        .font(.subheadline.bold())
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(PCSNTheme.panelElevated)
+                                .foregroundStyle(PCSNTheme.white)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(PCSNTheme.ice.opacity(0.25), lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .disabled(store.clips.isEmpty || isExportingZip)
+                        }
+
+                        if let exportError {
+                            Label(exportError, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(PCSNTheme.gold)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .pcsnCard(borderColor: PCSNTheme.gold.opacity(0.4))
+                        }
+
+                        if store.games.isEmpty {
+                            emptyStateCard
+                        } else {
+                            BroadcastSectionHeader(
+                                title: "Broadcast Matches",
+                                trailingText: "\(store.games.count) tracked"
+                            )
+                            .padding(.top, 4)
+
+                            LazyVStack(spacing: 12) {
+                                ForEach(store.games) { game in
+                                    NavigationLink(value: game.id) {
+                                        GameCardRow(
+                                            game: game,
+                                            clipCount: store.clips(for: game.id).count
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button(role: .destructive) {
+                                            store.deleteGame(game)
+                                        } label: {
+                                            Label("Delete Game", systemImage: "trash")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(PCSNTheme.trademarkLine)
+                            .font(.system(size: 10))
+                            .foregroundStyle(PCSNTheme.ice.opacity(0.5))
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 8)
+                            .padding(.bottom, 16)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    PCSNLogoMark(compact: true)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingSettings = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(PCSNTheme.ice)
+                            .padding(7)
+                            .background(PCSNTheme.panel)
+                            .clipShape(Circle())
+                    }
+                }
+            }
+            .navigationDestination(for: UUID.self) { gameID in
+                GameDetailView(gameID: gameID)
+            }
+            .sheet(isPresented: $showingNewGame) {
+                NewGameSheet()
+            }
+            .sheet(isPresented: $showingSettings) {
+                SettingsView()
+            }
+            .sheet(isPresented: Binding(
+                get: { exportedZipURL != nil },
+                set: { if !$0 { exportedZipURL = nil } }
+            )) {
+                if let url = exportedZipURL {
+                    ActivityShareSheet(items: [url])
+                }
+            }
+        }
+    }
+
+    private func exportAll(includeArtifacts: Bool) {
+        exportError = nil
+        isExportingZip = true
+        Task {
+            do {
+                let url = try await store.exportAllRecordingsZip(includeArtifacts: includeArtifacts)
+                exportedZipURL = url
+            } catch {
+                exportError = error.localizedDescription
+            }
+            isExportingZip = false
+        }
+    }
+
+    private var emptyStateCard: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "video.badge.waveform.fill")
+                .font(.system(size: 40))
+                .foregroundStyle(PCSNTheme.lime)
+
+            Text("Ready for Kickoff")
+                .font(.headline.bold())
+                .foregroundStyle(PCSNTheme.white)
+
+            Text("Create a game to lock in player ball colors, drop in your screen recordings, and let your iPhone detect strikes, chimes, map peeks, and PCSN highlights.")
+                .font(.caption)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(PCSNTheme.ice.opacity(0.85))
+
+            Button {
+                store.loadSample2v2Game()
+            } label: {
+                Label("Load Sample 2v2 Match", systemImage: "sparkles")
+                    .font(.subheadline.bold())
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(PCSNTheme.gold.opacity(0.18))
+                    .foregroundStyle(PCSNTheme.gold)
+                    .overlay(Capsule().stroke(PCSNTheme.gold.opacity(0.45), lineWidth: 1))
+                    .clipShape(Capsule())
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+        .pcsnCard()
+    }
+}
+
+private struct GameCardRow: View {
+    let game: CroquetGame
+    let clipCount: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(game.title)
+                        .font(.headline.bold())
+                        .foregroundStyle(PCSNTheme.white)
+                        .lineLimit(2)
+                    Text("\(game.format.rawValue.uppercased()) · \(game.courseName.uppercased())")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(PCSNTheme.ice.opacity(0.8))
+                }
+                Spacer()
+                Text(game.status.rawValue.uppercased())
+                    .font(.system(size: 9.5, weight: .black))
+                    .tracking(0.8)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(game.status == .ongoing ? PCSNTheme.lime.opacity(0.18) : PCSNTheme.ice.opacity(0.15))
+                    .foregroundStyle(game.status == .ongoing ? PCSNTheme.lime : PCSNTheme.ice)
+                    .clipShape(Capsule())
+            }
+
+            // Glossy 3D ball chips in official turn order
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(game.orderedPlayers) { p in
+                        HStack(spacing: 6) {
+                            CroquetBallSphere(color: p.ballColor, size: 12, isPoison: p.isPoison)
+                            Text(p.playerName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(p.isEliminated ? PCSNTheme.ice.opacity(0.45) : PCSNTheme.white)
+                                .strikethrough(p.isEliminated)
+                            Text(p.statusBadgeText)
+                                .font(.system(size: 10, weight: .black))
+                                .foregroundStyle(p.isPoison ? PCSNTheme.gold : PCSNTheme.lime)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(PCSNTheme.navyDeep.opacity(0.75))
+                        .overlay(
+                            Capsule().stroke(
+                                p.isPoison ? PCSNTheme.gold.opacity(0.45) : PCSNTheme.ice.opacity(0.15),
+                                lineWidth: 1
+                            )
+                        )
+                        .clipShape(Capsule())
+                    }
+                }
+            }
+
+            HStack {
+                Label("\(clipCount) replay\(clipCount == 1 ? "" : "s")", systemImage: "film.stack")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PCSNTheme.ice)
+                Spacer()
+                if let turn = game.currentTurnColor, let p = game.player(for: turn) {
+                    HStack(spacing: 5) {
+                        Text("UP NEXT:")
+                            .font(.system(size: 9.5, weight: .black))
+                            .foregroundStyle(PCSNTheme.ice.opacity(0.75))
+                        Text(p.playerName)
+                            .font(.caption.bold())
+                            .foregroundStyle(PCSNTheme.gold)
+                    }
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2.bold())
+                    .foregroundStyle(PCSNTheme.lime.opacity(0.8))
+            }
+        }
+        .padding(.leading, 6)
+        .pcsnCard(accentStripe: game.status == .ongoing ? PCSNTheme.lime : PCSNTheme.ice.opacity(0.35))
+    }
+}

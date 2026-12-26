@@ -1,0 +1,415 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B10000010000000000000001 /* PCSNReplayApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000010000000000000001 /* PCSNReplayApp.swift */; };
+		B10000020000000000000001 /* GameModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000020000000000000001 /* GameModels.swift */; };
+		B10000030000000000000001 /* ReplayModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000030000000000000001 /* ReplayModels.swift */; };
+		B10000040000000000000001 /* OnDeviceVideoProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000040000000000000001 /* OnDeviceVideoProcessor.swift */; };
+		B10000050000000000000001 /* PoisonCroquetRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000050000000000000001 /* PoisonCroquetRules.swift */; };
+		B10000060000000000000001 /* PCSNPrepFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000060000000000000001 /* PCSNPrepFormatter.swift */; };
+		B10000070000000000000001 /* VisionAnalyzerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000070000000000000001 /* VisionAnalyzerService.swift */; };
+		B10000080000000000000001 /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000080000000000000001 /* AppStore.swift */; };
+		B10000090000000000000001 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000090000000000000001 /* Theme.swift */; };
+		B10000100000000000000001 /* GamesListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000100000000000000001 /* GamesListView.swift */; };
+		B10000110000000000000001 /* NewGameSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000110000000000000001 /* NewGameSheet.swift */; };
+		B10000120000000000000001 /* GameDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000120000000000000001 /* GameDetailView.swift */; };
+		B10000130000000000000001 /* ReplayDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000130000000000000001 /* ReplayDetailView.swift */; };
+		B10000140000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000140000000000000001 /* SettingsView.swift */; };
+		B10000150000000000000001 /* ZipPackager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000150000000000000001 /* ZipPackager.swift */; };
+		B10000160000000000000001 /* PCSNBrandingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000160000000000000001 /* PCSNBrandingViews.swift */; };
+		B10000170000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000170000000000000001 /* Assets.xcassets */; };
+		B20000010000000000000001 /* PCSNReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* PCSNReplayTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C10000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = P10000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T10000010000000000000001;
+			remoteInfo = PCSNReplay;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		F00000010000000000000001 /* PCSNReplay.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PCSNReplay.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F00000020000000000000001 /* PCSNReplayTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PCSNReplayTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F10000000000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F10000010000000000000001 /* PCSNReplayApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNReplayApp.swift; sourceTree = "<group>"; };
+		F10000020000000000000001 /* GameModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameModels.swift; sourceTree = "<group>"; };
+		F10000030000000000000001 /* ReplayModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplayModels.swift; sourceTree = "<group>"; };
+		F10000040000000000000001 /* OnDeviceVideoProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceVideoProcessor.swift; sourceTree = "<group>"; };
+		F10000050000000000000001 /* PoisonCroquetRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoisonCroquetRules.swift; sourceTree = "<group>"; };
+		F10000060000000000000001 /* PCSNPrepFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNPrepFormatter.swift; sourceTree = "<group>"; };
+		F10000070000000000000001 /* VisionAnalyzerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisionAnalyzerService.swift; sourceTree = "<group>"; };
+		F10000080000000000000001 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStore.swift; sourceTree = "<group>"; };
+		F10000090000000000000001 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		F10000100000000000000001 /* GamesListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamesListView.swift; sourceTree = "<group>"; };
+		F10000110000000000000001 /* NewGameSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewGameSheet.swift; sourceTree = "<group>"; };
+		F10000120000000000000001 /* GameDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameDetailView.swift; sourceTree = "<group>"; };
+		F10000130000000000000001 /* ReplayDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplayDetailView.swift; sourceTree = "<group>"; };
+		F10000140000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		F10000150000000000000001 /* ZipPackager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipPackager.swift; sourceTree = "<group>"; };
+		F10000160000000000000001 /* PCSNBrandingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNBrandingViews.swift; sourceTree = "<group>"; };
+		F10000170000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F20000010000000000000001 /* PCSNReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNReplayTests.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		D10000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D20000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G00000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G10000010000000000000001 /* PCSNReplay */,
+				G20000010000000000000001 /* PCSNReplayTests */,
+				G00000020000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G00000020000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F00000010000000000000001 /* PCSNReplay.app */,
+				F00000020000000000000001 /* PCSNReplayTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		G10000010000000000000001 /* PCSNReplay */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000001 /* Info.plist */,
+				F10000170000000000000001 /* Assets.xcassets */,
+				F10000010000000000000001 /* PCSNReplayApp.swift */,
+				G10000020000000000000001 /* Models */,
+				G10000030000000000000001 /* Engine */,
+				G10000040000000000000001 /* Store */,
+				G10000050000000000000001 /* Views */,
+			);
+			path = PCSNReplay;
+			sourceTree = "<group>";
+		};
+		G10000020000000000000001 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				F10000020000000000000001 /* GameModels.swift */,
+				F10000030000000000000001 /* ReplayModels.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		G10000030000000000000001 /* Engine */ = {
+			isa = PBXGroup;
+			children = (
+				F10000040000000000000001 /* OnDeviceVideoProcessor.swift */,
+				F10000050000000000000001 /* PoisonCroquetRules.swift */,
+				F10000060000000000000001 /* PCSNPrepFormatter.swift */,
+				F10000070000000000000001 /* VisionAnalyzerService.swift */,
+				F10000150000000000000001 /* ZipPackager.swift */,
+			);
+			path = Engine;
+			sourceTree = "<group>";
+		};
+		G10000040000000000000001 /* Store */ = {
+			isa = PBXGroup;
+			children = (
+				F10000080000000000000001 /* AppStore.swift */,
+			);
+			path = Store;
+			sourceTree = "<group>";
+		};
+		G10000050000000000000001 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				F10000090000000000000001 /* Theme.swift */,
+				F10000100000000000000001 /* GamesListView.swift */,
+				F10000110000000000000001 /* NewGameSheet.swift */,
+				F10000120000000000000001 /* GameDetailView.swift */,
+				F10000130000000000000001 /* ReplayDetailView.swift */,
+				F10000140000000000000001 /* SettingsView.swift */,
+				F10000160000000000000001 /* PCSNBrandingViews.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		G20000010000000000000001 /* PCSNReplayTests */ = {
+			isa = PBXGroup;
+			children = (
+				F20000010000000000000001 /* PCSNReplayTests.swift */,
+			);
+			path = PCSNReplayTests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T10000010000000000000001 /* PCSNReplay */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L10000010000000000000001 /* Build configuration list for PBXNativeTarget "PCSNReplay" */;
+			buildPhases = (
+				S10000010000000000000001 /* Sources */,
+				D10000010000000000000001 /* Frameworks */,
+				R10000010000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PCSNReplay;
+			productName = PCSNReplay;
+			productReference = F00000010000000000000001 /* PCSNReplay.app */;
+			productType = "com.apple.product-type.application";
+		};
+		T20000010000000000000001 /* PCSNReplayTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L20000010000000000000001 /* Build configuration list for PBXNativeTarget "PCSNReplayTests" */;
+			buildPhases = (
+				S20000010000000000000001 /* Sources */,
+				D20000010000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E10000010000000000000001 /* PBXTargetDependency */,
+			);
+			name = PCSNReplayTests;
+			productName = PCSNReplayTests;
+			productReference = F00000020000000000000001 /* PCSNReplayTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		P10000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = L00000010000000000000001 /* Build configuration list for PBXProject "PCSNReplay" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = G00000010000000000000001;
+			productRefGroup = G00000020000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T10000010000000000000001 /* PCSNReplay */,
+				T20000010000000000000001 /* PCSNReplayTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		R10000010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000170000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		S10000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000010000000000000001 /* PCSNReplayApp.swift in Sources */,
+				B10000020000000000000001 /* GameModels.swift in Sources */,
+				B10000030000000000000001 /* ReplayModels.swift in Sources */,
+				B10000040000000000000001 /* OnDeviceVideoProcessor.swift in Sources */,
+				B10000050000000000000001 /* PoisonCroquetRules.swift in Sources */,
+				B10000060000000000000001 /* PCSNPrepFormatter.swift in Sources */,
+				B10000070000000000000001 /* VisionAnalyzerService.swift in Sources */,
+				B10000080000000000000001 /* AppStore.swift in Sources */,
+				B10000090000000000000001 /* Theme.swift in Sources */,
+				B10000100000000000000001 /* GamesListView.swift in Sources */,
+				B10000110000000000000001 /* NewGameSheet.swift in Sources */,
+				B10000120000000000000001 /* GameDetailView.swift in Sources */,
+				B10000130000000000000001 /* ReplayDetailView.swift in Sources */,
+				B10000140000000000000001 /* SettingsView.swift in Sources */,
+				B10000150000000000000001 /* ZipPackager.swift in Sources */,
+				B10000160000000000000001 /* PCSNBrandingViews.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		S20000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B20000010000000000000001 /* PCSNReplayTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		E10000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T10000010000000000000001 /* PCSNReplay */;
+			targetProxy = C10000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		X00000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		X00000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		X10000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = WAT85SHYA9;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PCSNReplay/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcsn.replay;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		X10000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = WAT85SHYA9;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PCSNReplay/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcsn.replay;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		X20000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcsn.replayTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PCSNReplay.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PCSNReplay";
+			};
+			name = Debug;
+		};
+		X20000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcsn.replayTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PCSNReplay.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PCSNReplay";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		L00000010000000000000001 /* Build configuration list for PBXProject "PCSNReplay" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X00000010000000000000001 /* Debug */,
+				X00000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		L10000010000000000000001 /* Build configuration list for PBXNativeTarget "PCSNReplay" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X10000010000000000000001 /* Debug */,
+				X10000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		L20000010000000000000001 /* Build configuration list for PBXNativeTarget "PCSNReplayTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X20000010000000000000001 /* Debug */,
+				X20000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = P10000010000000000000001 /* Project object */;
+}

@@ -1,0 +1,428 @@
+import Foundation
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Transferable wrapper so PhotosPicker can stream any iPhone screen recording directly to disk without loading it into RAM.
+struct ImportedMovieFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mp4" : received.file.pathExtension
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("pcsn_import_\(UUID().uuidString).\(ext)")
+            if FileManager.default.fileExists(atPath: tempURL.path) {
+                try FileManager.default.removeItem(at: tempURL)
+            }
+            try FileManager.default.copyItem(at: received.file, to: tempURL)
+            return Self(url: tempURL)
+        }
+    }
+}
+
+@MainActor
+final class AppStore: ObservableObject {
+    @Published var games: [CroquetGame] = []
+    @Published var clips: [ReplayClip] = []
+    @Published var progressByClip: [UUID: String] = [:]
+
+    // Settings persisted in UserDefaults
+    @Published var aiProvider: AIProvider {
+        didSet { UserDefaults.standard.set(aiProvider.rawValue, forKey: "pcsn_ai_provider") }
+    }
+    @Published var geminiAPIKey: String {
+        didSet { UserDefaults.standard.set(geminiAPIKey, forKey: "pcsn_gemini_key") }
+    }
+    @Published var claudeAPIKey: String {
+        didSet { UserDefaults.standard.set(claudeAPIKey, forKey: "pcsn_claude_key") }
+    }
+    @Published var autoRunAIOnImport: Bool {
+        didSet { UserDefaults.standard.set(autoRunAIOnImport, forKey: "pcsn_auto_ai") }
+    }
+
+    private let processor = OnDeviceVideoProcessor()
+    private let analyzer = VisionAnalyzerService()
+
+    var activeAPIKey: String {
+        switch aiProvider {
+        case .gemini: return geminiAPIKey
+        case .claude: return claudeAPIKey
+        case .manualOnly: return ""
+        }
+    }
+
+    var rootDirectory: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("PCSNReplay", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private var storeURL: URL {
+        rootDirectory.appendingPathComponent("store.json")
+    }
+
+    init() {
+        let savedProvider = UserDefaults.standard.string(forKey: "pcsn_ai_provider")
+            .flatMap(AIProvider.init(rawValue:)) ?? .gemini
+        self.aiProvider = savedProvider
+        self.geminiAPIKey = UserDefaults.standard.string(forKey: "pcsn_gemini_key") ?? ""
+        self.claudeAPIKey = UserDefaults.standard.string(forKey: "pcsn_claude_key") ?? ""
+        self.autoRunAIOnImport = UserDefaults.standard.object(forKey: "pcsn_auto_ai") as? Bool ?? true
+        load()
+    }
+
+    // MARK: - Persistence
+
+    private struct StoreSnapshot: Codable {
+        var games: [CroquetGame]
+        var clips: [ReplayClip]
+    }
+
+    func load() {
+        guard let data = try? Data(contentsOf: storeURL),
+              let snap = try? JSONDecoder().decode(StoreSnapshot.self, from: data) else {
+            return
+        }
+        self.games = snap.games
+        self.clips = snap.clips
+    }
+
+    func save() {
+        let snap = StoreSnapshot(games: games, clips: clips)
+        if let data = try? JSONEncoder().encode(snap) {
+            try? data.write(to: storeURL, options: .atomic)
+        }
+    }
+
+    // MARK: - Game Management
+
+    func addGame(_ game: CroquetGame) {
+        games.insert(game, at: 0)
+        save()
+    }
+
+    func updateGame(_ game: CroquetGame) {
+        if let idx = games.firstIndex(where: { $0.id == game.id }) {
+            var copy = game
+            copy.updatedAt = Date()
+            games[idx] = copy
+            save()
+        }
+    }
+
+    func deleteGame(_ game: CroquetGame) {
+        let relatedClips = clips.filter { $0.gameID == game.id }
+        for clip in relatedClips {
+            deleteClipFiles(clip)
+        }
+        clips.removeAll { $0.gameID == game.id }
+        games.removeAll { $0.id == game.id }
+        save()
+    }
+
+    func clips(for gameID: UUID) -> [ReplayClip] {
+        clips
+            .filter { $0.gameID == gameID }
+            .sorted { $0.importedAt > $1.importedAt }
+    }
+
+    func game(for id: UUID) -> CroquetGame? {
+        games.first { $0.id == id }
+    }
+
+    func videoURL(for clip: ReplayClip) -> URL {
+        rootDirectory.appendingPathComponent(clip.localVideoRelativePath)
+    }
+
+    func artifactsURL(for clip: ReplayClip) -> URL {
+        rootDirectory.appendingPathComponent(clip.artifactsFolderRelativePath, isDirectory: true)
+    }
+
+    // MARK: - Import & On-Device Processing
+
+    func importVideos(from items: [PhotosPickerItem], into gameID: UUID) async {
+        for (offset, item) in items.enumerated() {
+            do {
+                guard let movie = try await item.loadTransferable(type: ImportedMovieFile.self) else { continue }
+                let clipID = UUID()
+                let ext = movie.url.pathExtension.isEmpty ? "mp4" : movie.url.pathExtension
+                let videosDir = rootDirectory.appendingPathComponent("videos", isDirectory: true)
+                try FileManager.default.createDirectory(at: videosDir, withIntermediateDirectories: true)
+
+                let relVideo = "videos/\(clipID.uuidString).\(ext)"
+                let destURL = rootDirectory.appendingPathComponent(relVideo)
+                if FileManager.default.fileExists(atPath: destURL.path) {
+                    try FileManager.default.removeItem(at: destURL)
+                }
+                try FileManager.default.moveItem(at: movie.url, to: destURL)
+
+                let existingCount = clips(for: gameID).count
+                let clip = ReplayClip(
+                    id: clipID,
+                    gameID: gameID,
+                    label: "Clip \(existingCount + 1)",
+                    originalFilename: "Recording_\(existingCount + 1 + offset).\(ext)",
+                    localVideoRelativePath: relVideo,
+                    artifactsFolderRelativePath: "artifacts/\(clipID.uuidString)",
+                    state: .imported
+                )
+
+                clips.insert(clip, at: 0)
+                if let gIdx = games.firstIndex(where: { $0.id == gameID }) {
+                    games[gIdx].replayIDs.append(clipID)
+                    games[gIdx].updatedAt = Date()
+                }
+                save()
+
+                await processClipOnDevice(clipID: clipID)
+            } catch {
+                // Keep importing remaining clips if one fails
+                print("Import error: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func processClipOnDevice(clipID: UUID) async {
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }) else { return }
+        clips[idx].state = .processingVideo
+        clips[idx].errorMessage = nil
+        progressByClip[clipID] = "Starting on-device video pass…"
+        save()
+
+        let vidURL = videoURL(for: clips[idx])
+        let outURL = artifactsURL(for: clips[idx])
+
+        do {
+            let artifacts = try await processor.processReplay(videoURL: vidURL, outputDir: outURL) { status in
+                Task { @MainActor [weak self] in
+                    self?.progressByClip[clipID] = status
+                }
+            }
+            if let freshIdx = clips.firstIndex(where: { $0.id == clipID }) {
+                clips[freshIdx].artifacts = artifacts
+                clips[freshIdx].state = .videoReady
+                progressByClip[clipID] = nil
+                save()
+
+                if autoRunAIOnImport && aiProvider != .manualOnly && !activeAPIKey.isEmpty {
+                    await runAIAnalysis(clipID: clipID)
+                }
+            }
+        } catch {
+            if let freshIdx = clips.firstIndex(where: { $0.id == clipID }) {
+                clips[freshIdx].state = .failed
+                clips[freshIdx].errorMessage = error.localizedDescription
+                progressByClip[clipID] = nil
+                save()
+            }
+        }
+    }
+
+    func runAIAnalysis(clipID: UUID) async {
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }),
+              let game = game(for: clips[idx].gameID) else { return }
+
+        clips[idx].state = .analyzingAI
+        clips[idx].errorMessage = nil
+        progressByClip[clipID] = "Analyzing shots with \(aiProvider.rawValue)…"
+        save()
+
+        let clipSnapshot = clips[idx]
+        let outURL = artifactsURL(for: clipSnapshot)
+
+        do {
+            let result = try await analyzer.analyze(
+                game: game,
+                clip: clipSnapshot,
+                artifactsDir: outURL,
+                provider: aiProvider,
+                apiKey: activeAPIKey
+            )
+            if let freshIdx = clips.firstIndex(where: { $0.id == clipID }) {
+                clips[freshIdx].analysis = result
+                clips[freshIdx].state = .complete
+                progressByClip[clipID] = nil
+
+                // Automatically update the parent game's running state
+                if let gIdx = games.firstIndex(where: { $0.id == game.id }) {
+                    games[gIdx] = PoisonCroquetRules.apply(shots: result.shots, to: games[gIdx])
+                }
+                save()
+            }
+        } catch {
+            if let freshIdx = clips.firstIndex(where: { $0.id == clipID }) {
+                clips[freshIdx].state = .videoReady
+                clips[freshIdx].errorMessage = error.localizedDescription
+                progressByClip[clipID] = nil
+                save()
+            }
+        }
+    }
+
+    func generateZoomStrip(clipID: UUID, at timestamp: Double) async -> String? {
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }) else { return nil }
+        let vidURL = videoURL(for: clips[idx])
+        let outURL = artifactsURL(for: clips[idx])
+        do {
+            let name = try await processor.generateZoomStrip(videoURL: vidURL, outputDir: outURL, at: timestamp)
+            if let freshIdx = clips.firstIndex(where: { $0.id == clipID }) {
+                var zooms = clips[freshIdx].artifacts?.zoomImageNames ?? []
+                if !zooms.contains(name) {
+                    zooms.insert(name, at: 0)
+                    clips[freshIdx].artifacts?.zoomImageNames = zooms
+                    save()
+                }
+            }
+            return name
+        } catch {
+            return nil
+        }
+    }
+
+    func confirmShot(clipID: UUID, shotID: UUID, updatedAction: String? = nil) {
+        guard let cIdx = clips.firstIndex(where: { $0.id == clipID }),
+              var analysis = clips[cIdx].analysis,
+              let sIdx = analysis.shots.firstIndex(where: { $0.id == shotID }) else { return }
+
+        analysis.shots[sIdx].confidence = .confirmed
+        analysis.shots[sIdx].checkReason = nil
+        if let text = updatedAction, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            analysis.shots[sIdx].actionSummary = text
+        }
+        analysis.shots = PoisonCroquetRules.validateAndAnnotate(analysis.shots, initialGame: game(for: clips[cIdx].gameID))
+        clips[cIdx].analysis = analysis
+        save()
+    }
+
+    func deleteClip(_ clip: ReplayClip) {
+        deleteClipFiles(clip)
+        clips.removeAll { $0.id == clip.id }
+        if let gIdx = games.firstIndex(where: { $0.id == clip.gameID }) {
+            games[gIdx].replayIDs.removeAll { $0 == clip.id }
+        }
+        save()
+    }
+
+    private func deleteClipFiles(_ clip: ReplayClip) {
+        try? FileManager.default.removeItem(at: videoURL(for: clip))
+        try? FileManager.default.removeItem(at: artifactsURL(for: clip))
+    }
+
+    // MARK: - On-Device ZIP Export
+
+    /// Packages all screen recordings (and optionally contact sheets + reports) for a single game into a `.zip` file.
+    func exportGameZip(gameID: UUID, includeArtifacts: Bool = true) async throws -> URL {
+        guard let game = game(for: gameID) else {
+            throw ZipPackager.ZipError.emptyArchive
+        }
+        let gameClips = clips(for: gameID).reversed() // oldest -> newest order
+        let folderName = ZipPackager.sanitizeFilename(game.title)
+        let entries = buildZipEntries(for: game, clips: Array(gameClips), folderPrefix: folderName, includeArtifacts: includeArtifacts)
+
+        let timestamp = Self.exportDateStamp()
+        let suffix = includeArtifacts ? "Bundle" : "Recordings"
+        let zipName = "PCSN_\(folderName)_\(suffix)_\(timestamp).zip"
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(zipName)
+
+        return try await Task.detached(priority: .userInitiated) {
+            try ZipPackager.createZip(entries: entries, at: dest)
+        }.value
+    }
+
+    /// Packages ALL screen recordings across ALL games into one organized `.zip` archive.
+    func exportAllRecordingsZip(includeArtifacts: Bool = false) async throws -> URL {
+        var entries: [ZipPackager.Entry] = []
+        for game in games {
+            let gameClips = Array(clips(for: game.id).reversed())
+            guard !gameClips.isEmpty else { continue }
+            let folder = ZipPackager.sanitizeFilename(game.title)
+            entries.append(contentsOf: buildZipEntries(for: game, clips: gameClips, folderPrefix: folder, includeArtifacts: includeArtifacts))
+        }
+
+        let timestamp = Self.exportDateStamp()
+        let suffix = includeArtifacts ? "All_Games_Full" : "All_Recordings"
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("PCSN_\(suffix)_\(timestamp).zip")
+
+        return try await Task.detached(priority: .userInitiated) {
+            try ZipPackager.createZip(entries: entries, at: dest)
+        }.value
+    }
+
+    private func buildZipEntries(
+        for game: CroquetGame,
+        clips: [ReplayClip],
+        folderPrefix: String,
+        includeArtifacts: Bool
+    ) -> [ZipPackager.Entry] {
+        var entries: [ZipPackager.Entry] = []
+        let fm = FileManager.default
+
+        if includeArtifacts, let gameJSON = try? JSONEncoder().encode(game) {
+            entries.append(ZipPackager.Entry(archivePath: "\(folderPrefix)/game_state.json", data: gameJSON))
+        }
+
+        for (index, clip) in clips.enumerated() {
+            let vidURL = videoURL(for: clip)
+            let ext = vidURL.pathExtension.isEmpty ? "mp4" : vidURL.pathExtension
+            let safeClip = ZipPackager.sanitizeFilename(clip.label)
+            let numPrefix = String(format: "%02d", index + 1)
+
+            if fm.fileExists(atPath: vidURL.path) {
+                entries.append(ZipPackager.Entry(
+                    archivePath: "\(folderPrefix)/\(numPrefix)_\(safeClip).\(ext)",
+                    fileURL: vidURL
+                ))
+            }
+
+            if includeArtifacts {
+                let artDir = artifactsURL(for: clip)
+                if let items = try? fm.contentsOfDirectory(at: artDir, includingPropertiesForKeys: nil) {
+                    for file in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                        entries.append(ZipPackager.Entry(
+                            archivePath: "\(folderPrefix)/\(numPrefix)_\(safeClip)_analysis/\(file.lastPathComponent)",
+                            fileURL: file
+                        ))
+                    }
+                }
+                if let reportData = PCSNPrepFormatter.markdownReport(game: game, clip: clip).data(using: .utf8) {
+                    entries.append(ZipPackager.Entry(
+                        archivePath: "\(folderPrefix)/\(numPrefix)_\(safeClip)_analysis/report.md",
+                        data: reportData
+                    ))
+                }
+            }
+        }
+        return entries
+    }
+
+    private static func exportDateStamp() -> String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd_HHmm"
+        return df.string(from: Date())
+    }
+
+    // MARK: - Sample Game Helper
+
+    func loadSample2v2Game() {
+        let sample = CroquetGame(
+            title: "2v2 Lawn Match — Dave & Pete vs Mike VR & Bob",
+            format: .teamsTwoVsTwo,
+            courseName: "Dino Valley",
+            isRated: false,
+            status: .ongoing,
+            players: [
+                PlayerBall(playerName: "Mike VR", ballColor: .blue, teamName: "Team 1", nextWicket: 4, lastKnownPosition: "2 ft in front of wicket 4"),
+                PlayerBall(playerName: "Dave", ballColor: .red, teamName: "Team 2", nextWicket: 5, lastKnownPosition: "4 ft from wicket 5"),
+                PlayerBall(playerName: "Bob", ballColor: .black, teamName: "Team 1", nextWicket: 4, lastKnownPosition: "24 ft away"),
+                PlayerBall(playerName: "Pete", ballColor: .yellow, teamName: "Team 2", nextWicket: 6, lastKnownPosition: "9 ft from Dave")
+            ],
+            currentTurnColor: .black,
+            notes: "Sample ongoing 2v2 game — import a screen recording from Photos to run on-device analysis."
+        )
+        addGame(sample)
+    }
+}

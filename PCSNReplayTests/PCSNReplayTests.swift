@@ -1,0 +1,100 @@
+import XCTest
+@testable import PCSNReplay
+
+final class PCSNReplayTests: XCTestCase {
+
+    func testPoisonCroquetRulesMathAndWicketReset() {
+        let game = CroquetGame(
+            title: "Test Game",
+            players: [
+                PlayerBall(playerName: "Dave", ballColor: .red, nextWicket: 4),
+                PlayerBall(playerName: "Mike VR", ballColor: .blue, nextWicket: 4),
+                PlayerBall(playerName: "Pete", ballColor: .yellow, nextWicket: 5)
+            ]
+        )
+
+        let shots: [ShotEntry] = [
+            // Shot 1 (LAST): hits yellow -> +2 shots
+            ShotEntry(shotNumber: 1, ballColor: .red, playerName: "Dave", struckTime: 10.0, actionSummary: "Hits yellow", hitBalls: [.yellow]),
+            // Shot 2: sends yellow away, no bonus -> 1 left
+            ShotEntry(shotNumber: 2, ballColor: .red, playerName: "Dave", struckTime: 14.0, actionSummary: "Sends yellow"),
+            // Shot 3 (LAST): hits blue -> +2 shots
+            ShotEntry(shotNumber: 3, ballColor: .red, playerName: "Dave", struckTime: 18.0, actionSummary: "Hits blue", hitBalls: [.blue]),
+            // Shot 4: clears wicket 4 -> wipes saved shot, leaves 1
+            ShotEntry(shotNumber: 4, ballColor: .red, playerName: "Dave", struckTime: 22.0, actionSummary: "Clears wicket 4", clearedWickets: [4]),
+            // Shot 5 (LAST): misses -> 0 left, turn over
+            ShotEntry(shotNumber: 5, ballColor: .red, playerName: "Dave", struckTime: 26.0, actionSummary: "Rolls short")
+        ]
+
+        let validated = PoisonCroquetRules.validateAndAnnotate(shots, initialGame: game)
+        XCTAssertEqual(validated.count, 5)
+        XCTAssertTrue(validated[0].isLastShot)
+        XCTAssertEqual(validated[0].shotsLeftAfter, 2)
+        XCTAssertEqual(validated[1].shotsLeftAfter, 1)
+        XCTAssertTrue(validated[2].isLastShot)
+        XCTAssertEqual(validated[2].shotsLeftAfter, 2)
+        XCTAssertEqual(validated[3].shotsLeftAfter, 1)
+        XCTAssertTrue(validated[4].isLastShot)
+        XCTAssertEqual(validated[4].shotsLeftAfter, 0)
+
+        let updatedGame = PoisonCroquetRules.apply(shots: validated, to: game)
+        XCTAssertEqual(updatedGame.player(for: .red)?.nextWicket, 5)
+        XCTAssertEqual(updatedGame.currentTurnColor, .yellow)
+    }
+
+    func testRulesFlagsMismatchWhenTurnContinuesAfterZero() {
+        let shots: [ShotEntry] = [
+            ShotEntry(shotNumber: 1, ballColor: .yellow, playerName: "Pete", struckTime: 5.0, actionSummary: "No event logged"),
+            ShotEntry(shotNumber: 2, ballColor: .yellow, playerName: "Pete", struckTime: 8.0, actionSummary: "Still shooting")
+        ]
+        let validated = PoisonCroquetRules.validateAndAnnotate(shots)
+        XCTAssertEqual(validated[0].confidence, .check)
+        XCTAssertNotNil(validated[0].checkReason)
+    }
+
+    func testDoubleChimeAudioDetectionAt195Hz() {
+        // Synthesize 2.0 seconds of 16 kHz mono audio with two 195 Hz chimes spaced 0.14 s apart
+        let sr = 16_000
+        let total = sr * 2
+        var samples = [Float](repeating: 0, count: total)
+
+        func addChime(at startSec: Double, duration: Double = 0.06) {
+            let s0 = Int(startSec * Double(sr))
+            let len = Int(duration * Double(sr))
+            for i in 0..<len where (s0 + i) < total {
+                let t = Double(i) / Double(sr)
+                let env = sin(Double.pi * Double(i) / Double(len))
+                samples[s0 + i] += Float(0.35 * env * sin(2.0 * Double.pi * 195.0 * t))
+            }
+        }
+
+        addChime(at: 0.50)
+        addChime(at: 0.64)
+
+        let events = OnDeviceVideoProcessor.detectSoundsFromPCM(samples)
+        let chimes = events.filter { $0.kind == .chime }
+        XCTAssertGreaterThanOrEqual(chimes.count, 2, "10 ms hop should resolve two close 195 Hz chimes")
+    }
+
+    func testHeyGenPronunciationFixes() {
+        let input = "Mike VR and V1ctor battle at Dino Valley."
+        let fixed = PCSNPrepFormatter.applyHeyGenPronunciation(input)
+        XCTAssertEqual(fixed, "Mike V.R. and Victor battle at Dyno Valley.")
+    }
+
+    func testZipPackagerCreatesValidArchive() throws {
+        let tmp = FileManager.default.temporaryDirectory
+        let zipURL = tmp.appendingPathComponent("pcsn_unit_test_\(UUID().uuidString).zip")
+        defer { try? FileManager.default.removeItem(at: zipURL) }
+
+        let entries = [
+            ZipPackager.Entry(archivePath: "Match_A/01_Clip_1.txt", data: Data("hello croquet".utf8)),
+            ZipPackager.Entry(archivePath: "Match_A/report.md", data: Data("# PCSN Report".utf8))
+        ]
+        let out = try ZipPackager.createZip(entries: entries, at: zipURL)
+        let bytes = try Data(contentsOf: out)
+        // Standard PKZIP Local File Header signature: 50 4B 03 04
+        XCTAssertEqual(Array(bytes.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
+        XCTAssertGreaterThan(bytes.count, 100)
+    }
+}

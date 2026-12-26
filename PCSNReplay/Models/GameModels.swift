@@ -109,13 +109,20 @@ struct CroquetGame: Codable, Identifiable, Hashable {
     /// Compact context block for AI analysis & chat export packets.
     func contextSummary() -> String {
         var lines: [String] = []
-        lines.append("Game: \(title) | Format: \(format.rawValue) | Course: \(courseName) | Status: \(status.rawValue)")
-        lines.append("Players (official ball order):")
-        for p in orderedPlayers {
-            let team = p.teamName.map { " [\($0)]" } ?? ""
-            let dead = p.deadToColors.isEmpty ? "" : " | dead to: \(p.deadToColors.map(\.displayName).joined(separator: ", "))"
-            let pos = p.lastKnownPosition.isEmpty ? "" : " | pos: \(p.lastKnownPosition)"
-            lines.append("  - \(p.ballColor.displayName): \(p.playerName)\(team) -> \(p.statusBadgeText)\(dead)\(pos)")
+        let courseLabel = courseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || courseName == "Auto-Detect"
+            ? "AUTO-DETECT FROM VIDEO"
+            : courseName
+        lines.append("Game: \(title) | Format: \(players.isEmpty ? "AUTO-DETECT" : format.rawValue) | Course: \(courseLabel) | Status: \(status.rawValue)")
+        if players.isEmpty {
+            lines.append("Players: AUTO-DETECT — Read every player's name, ball color, team (if 2v2), and current wicket/poison status from the video scoreboard, HUD, and overhead map. Remember \"YOU\" on screen is Dave.")
+        } else {
+            lines.append("Players (official ball order):")
+            for p in orderedPlayers {
+                let team = p.teamName.map { " [\($0)]" } ?? ""
+                let dead = p.deadToColors.isEmpty ? "" : " | dead to: \(p.deadToColors.map(\.displayName).joined(separator: ", "))"
+                let pos = p.lastKnownPosition.isEmpty ? "" : " | pos: \(p.lastKnownPosition)"
+                lines.append("  - \(p.ballColor.displayName): \(p.playerName)\(team) -> \(p.statusBadgeText)\(dead)\(pos)")
+            }
         }
         if let turn = currentTurnColor, let p = player(for: turn) {
             lines.append("Expected turn next: \(p.playerName) (\(turn.displayName))")

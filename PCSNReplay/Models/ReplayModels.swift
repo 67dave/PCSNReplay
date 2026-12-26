@@ -106,6 +106,22 @@ struct ProcessedMediaArtifacts: Codable, Hashable {
     var processingSeconds: Double = 0
 }
 
+struct DetectedPlayerInfo: Codable, Hashable {
+    var playerName: String
+    var ballColor: BallColor
+    var teamName: String?
+    var nextWicket: Int?
+    var isPoison: Bool?
+}
+
+struct DetectedGameInfo: Codable, Hashable {
+    var suggestedTitle: String?
+    var courseName: String?
+    var format: GameFormat?
+    var isRated: Bool?
+    var players: [DetectedPlayerInfo] = []
+}
+
 struct ReplayAnalysisResult: Codable, Hashable {
     var summary: String
     var detectedReplaySpeed: String // "1x live" or "2x replay"
@@ -113,6 +129,7 @@ struct ReplayAnalysisResult: Codable, Hashable {
     var spoilersNote: String
     var missingTurnDetected: Bool = false
     var missingTurnExplanation: String = ""
+    var detectedGameInfo: DetectedGameInfo?
     var shots: [ShotEntry] = []
     var highlights: [HighlightEntry] = []
     var openQuestions: [String] = []

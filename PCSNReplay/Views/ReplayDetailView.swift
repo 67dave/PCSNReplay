@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ReplayDetailView: View {
     @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) private var dismiss
     let clipID: UUID
 
     enum DetailTab: String, CaseIterable {
@@ -67,6 +68,50 @@ struct ReplayDetailView: View {
                 }
                 .navigationTitle(clip.label)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Menu {
+                                let destinations = store.games.filter { $0.id != clip.gameID }
+                                ForEach(destinations) { target in
+                                    Button {
+                                        store.moveClip(clip.id, to: target.id)
+                                        withAnimation { copiedBanner = "Moved to \(target.title)" }
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                                            withAnimation { copiedBanner = nil }
+                                        }
+                                    } label: {
+                                        Label(target.title, systemImage: "folder")
+                                    }
+                                }
+                                if !destinations.isEmpty {
+                                    Divider()
+                                }
+                                Button {
+                                    let created = store.createGameAndMoveClip(clip.id)
+                                    withAnimation { copiedBanner = "Moved to \(created.title)" }
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                                        withAnimation { copiedBanner = nil }
+                                    }
+                                } label: {
+                                    Label("New Game (Auto-Detect)", systemImage: "plus.circle")
+                                }
+                            } label: {
+                                Label("Move to Game", systemImage: "arrow.right.arrow.left")
+                            }
+
+                            Button(role: .destructive) {
+                                store.deleteClip(clip)
+                                dismiss()
+                            } label: {
+                                Label("Delete Replay", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .foregroundStyle(PCSNTheme.ice)
+                        }
+                    }
+                }
             } else {
                 Text("Replay not found").foregroundStyle(PCSNTheme.ice)
             }

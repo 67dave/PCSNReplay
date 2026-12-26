@@ -10,6 +10,12 @@ struct GameDetailView: View {
     @State private var isExportingZip = false
     @State private var exportedZipURL: URL?
     @State private var exportError: String?
+    @State private var showingEditGame = false
+    @State private var statusToast: String?
+
+    private var otherGames: [CroquetGame] {
+        store.games.filter { $0.id != gameID }
+    }
 
     private var game: CroquetGame? {
         store.game(for: gameID)
@@ -29,6 +35,14 @@ struct GameDetailView: View {
                         gameStateCard(game)
                         importAndExportBar(game)
 
+                        if let statusToast {
+                            Label(statusToast, systemImage: "checkmark.circle.fill")
+                                .font(.caption.bold())
+                                .foregroundStyle(PCSNTheme.lime)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .pcsnCard(borderColor: PCSNTheme.lime.opacity(0.45))
+                        }
+
                         if let exportError {
                             Label(exportError, systemImage: "exclamationmark.triangle.fill")
                                 .font(.caption)
@@ -43,6 +57,20 @@ struct GameDetailView: View {
                 }
                 .navigationTitle(game.title)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showingEditGame = true
+                        } label: {
+                            Label("Edit", systemImage: "pencil")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(PCSNTheme.lime)
+                        }
+                    }
+                }
+                .sheet(isPresented: $showingEditGame) {
+                    NewGameSheet(editingGame: game)
+                }
             } else {
                 Text("Game not found")
                     .foregroundStyle(PCSNTheme.ice)
@@ -111,48 +139,60 @@ struct GameDetailView: View {
 
             Divider().overlay(PCSNTheme.ice.opacity(0.18))
 
-            ForEach(game.orderedPlayers) { p in
+            if game.orderedPlayers.isEmpty {
                 HStack(spacing: 10) {
-                    CroquetBallSphere(color: p.ballColor, size: 18, isPoison: p.isPoison)
+                    Image(systemName: "sparkles")
+                        .font(.subheadline)
+                        .foregroundStyle(PCSNTheme.lime)
+                    Text("Players, ball colors & course will auto-detect when you analyze a clip — or tap Edit to set manually.")
+                        .font(.caption)
+                        .foregroundStyle(PCSNTheme.ice.opacity(0.85))
+                }
+                .padding(.vertical, 4)
+            } else {
+                ForEach(game.orderedPlayers) { p in
+                    HStack(spacing: 10) {
+                        CroquetBallSphere(color: p.ballColor, size: 18, isPoison: p.isPoison)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(p.playerName)
-                                .font(.subheadline.bold())
-                                .foregroundStyle(p.isEliminated ? PCSNTheme.ice.opacity(0.45) : PCSNTheme.white)
-                                .strikethrough(p.isEliminated)
-                            if let team = p.teamName {
-                                Text(team.uppercased())
-                                    .font(.system(size: 9, weight: .bold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(PCSNTheme.navyDeep)
-                                    .foregroundStyle(PCSNTheme.ice)
-                                    .clipShape(Capsule())
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(p.playerName)
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(p.isEliminated ? PCSNTheme.ice.opacity(0.45) : PCSNTheme.white)
+                                    .strikethrough(p.isEliminated)
+                                if let team = p.teamName {
+                                    Text(team.uppercased())
+                                        .font(.system(size: 9, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(PCSNTheme.navyDeep)
+                                        .foregroundStyle(PCSNTheme.ice)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                            if !p.lastKnownPosition.isEmpty {
+                                Text(p.lastKnownPosition)
+                                    .font(.caption2)
+                                    .foregroundStyle(PCSNTheme.ice.opacity(0.8))
                             }
                         }
-                        if !p.lastKnownPosition.isEmpty {
-                            Text(p.lastKnownPosition)
-                                .font(.caption2)
-                                .foregroundStyle(PCSNTheme.ice.opacity(0.8))
-                        }
-                    }
 
-                    Spacer()
+                        Spacer()
 
-                    Text(p.statusBadgeText)
-                        .font(.system(size: 11, weight: .black))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(p.isPoison ? PCSNTheme.gold.opacity(0.22) : PCSNTheme.lime.opacity(0.15))
-                        .foregroundStyle(p.isPoison ? PCSNTheme.gold : PCSNTheme.lime)
-                        .overlay(
-                            Capsule().stroke(
-                                p.isPoison ? PCSNTheme.gold.opacity(0.5) : PCSNTheme.lime.opacity(0.35),
-                                lineWidth: 1
+                        Text(p.statusBadgeText)
+                            .font(.system(size: 11, weight: .black))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(p.isPoison ? PCSNTheme.gold.opacity(0.22) : PCSNTheme.lime.opacity(0.15))
+                            .foregroundStyle(p.isPoison ? PCSNTheme.gold : PCSNTheme.lime)
+                            .overlay(
+                                Capsule().stroke(
+                                    p.isPoison ? PCSNTheme.gold.opacity(0.5) : PCSNTheme.lime.opacity(0.35),
+                                    lineWidth: 1
+                                )
                             )
-                        )
-                        .clipShape(Capsule())
+                            .clipShape(Capsule())
+                    }
                 }
             }
 
@@ -270,11 +310,45 @@ struct GameDetailView: View {
                     } label: {
                         ReplayClipRow(
                             clip: clip,
-                            progressText: store.progressByClip[clip.id]
+                            progressText: store.progressByClip[clip.id],
+                            otherGames: otherGames,
+                            onMoveToGame: { target in
+                                store.moveClip(clip.id, to: target.id)
+                                showToast("Moved \(clip.label) to \(target.title)")
+                            },
+                            onMoveToNewGame: {
+                                let created = store.createGameAndMoveClip(clip.id)
+                                showToast("Moved \(clip.label) to \(created.title)")
+                            },
+                            onDelete: {
+                                store.deleteClip(clip)
+                            }
                         )
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
+                        Menu {
+                            ForEach(otherGames) { target in
+                                Button {
+                                    store.moveClip(clip.id, to: target.id)
+                                    showToast("Moved \(clip.label) to \(target.title)")
+                                } label: {
+                                    Label(target.title, systemImage: "folder")
+                                }
+                            }
+                            if !otherGames.isEmpty {
+                                Divider()
+                            }
+                            Button {
+                                let created = store.createGameAndMoveClip(clip.id)
+                                showToast("Moved \(clip.label) to \(created.title)")
+                            } label: {
+                                Label("New Game (Auto-Detect)", systemImage: "plus.circle")
+                            }
+                        } label: {
+                            Label("Move to Game", systemImage: "arrow.right.arrow.left")
+                        }
+
                         Button(role: .destructive) {
                             store.deleteClip(clip)
                         } label: {
@@ -285,20 +359,66 @@ struct GameDetailView: View {
             }
         }
     }
+
+    private func showToast(_ text: String) {
+        withAnimation { statusToast = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+            withAnimation {
+                if statusToast == text { statusToast = nil }
+            }
+        }
+    }
 }
 
 private struct ReplayClipRow: View {
     let clip: ReplayClip
     let progressText: String?
+    let otherGames: [CroquetGame]
+    let onMoveToGame: (CroquetGame) -> Void
+    let onMoveToNewGame: () -> Void
+    let onDelete: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(clip.label)
                     .font(.headline.bold())
                     .foregroundStyle(PCSNTheme.white)
                 Spacer()
                 statusBadge
+
+                Menu {
+                    Menu {
+                        ForEach(otherGames) { target in
+                            Button {
+                                onMoveToGame(target)
+                            } label: {
+                                Label(target.title, systemImage: "folder")
+                            }
+                        }
+                        if !otherGames.isEmpty {
+                            Divider()
+                        }
+                        Button {
+                            onMoveToNewGame()
+                        } label: {
+                            Label("New Game (Auto-Detect)", systemImage: "plus.circle")
+                        }
+                    } label: {
+                        Label("Move to Game", systemImage: "arrow.right.arrow.left")
+                    }
+
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Label("Delete Replay", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(PCSNTheme.ice.opacity(0.85))
+                        .padding(.leading, 2)
+                }
             }
 
             if let progressText {

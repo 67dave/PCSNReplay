@@ -4,17 +4,27 @@ struct NewGameSheet: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
+    var editingGame: CroquetGame? = nil
+
     @State private var title: String = ""
     @State private var format: GameFormat = .freeForAllOneBall
-    @State private var courseName: String = "Dino Valley"
+    @State private var courseName: String = "Auto-Detect"
     @State private var isRated: Bool = false
-    @State private var players: [PlayerBall] = [
-        PlayerBall(playerName: "Dave", ballColor: .blue),
-        PlayerBall(playerName: "Mike VR", ballColor: .red)
-    ]
+    @State private var players: [PlayerBall] = []
 
-    private let knownCourses = ["Dino Valley", "Episode 4 Lawn", "Custom Course"]
+    private let knownCourses = ["Auto-Detect", "Dino Valley", "Episode 4 Lawn", "Custom Course"]
     private let quickNames = ["Dave", "Mike VR", "V1ctor", "First Poison", "Frances", "Mary", "Bob", "Pete"]
+
+    init(editingGame: CroquetGame? = nil) {
+        self.editingGame = editingGame
+        if let game = editingGame {
+            _title = State(initialValue: game.title == "New Match (Auto-Detect)" ? "" : game.title)
+            _format = State(initialValue: game.format)
+            _courseName = State(initialValue: game.courseName.isEmpty ? "Auto-Detect" : game.courseName)
+            _isRated = State(initialValue: game.isRated)
+            _players = State(initialValue: game.orderedPlayers)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -75,7 +85,7 @@ struct NewGameSheet: View {
                 } header: {
                     Text("Players & Ball Colors")
                 } footer: {
-                    Text("Colors change every game—set them from this match's scoreboard. \"YOU\" on screen is Dave.")
+                    Text("Leave empty to auto-detect players and ball colors from your first analyzed clip. \"YOU\" on screen is Dave.")
                 }
 
                 Section("Quick Add Regulars") {
@@ -93,7 +103,7 @@ struct NewGameSheet: View {
                     }
                 }
             }
-            .navigationTitle("New Game")
+            .navigationTitle(editingGame == nil ? "New Game" : "Edit Game")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -104,7 +114,6 @@ struct NewGameSheet: View {
                         saveGame()
                     }
                     .bold()
-                    .disabled(players.isEmpty)
                 }
             }
         }
@@ -131,8 +140,9 @@ struct NewGameSheet: View {
 
     private func saveGame() {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let autoTitle = players.map(\.playerName).filter { !$0.isEmpty }.prefix(3).joined(separator: " vs ")
-        let finalTitle = trimmedTitle.isEmpty ? (autoTitle.isEmpty ? "Poison Croquet Match" : autoTitle) : trimmedTitle
+        let autoTitle = players.map(\.playerName).filter { !$0.isEmpty }.prefix(4).joined(separator: " vs ")
+        let defaultTitle = players.isEmpty ? "New Match (Auto-Detect)" : autoTitle
+        let finalTitle = trimmedTitle.isEmpty ? (defaultTitle.isEmpty ? "Poison Croquet Match" : defaultTitle) : trimmedTitle
         let cleanedPlayers = players.map { p -> PlayerBall in
             var copy = p
             if copy.playerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -140,16 +150,29 @@ struct NewGameSheet: View {
             }
             return copy
         }
-        let game = CroquetGame(
-            title: finalTitle,
-            format: format,
-            courseName: courseName,
-            isRated: isRated,
-            status: .ongoing,
-            players: cleanedPlayers,
-            currentTurnColor: cleanedPlayers.sorted { $0.ballColor.orderIndex < $1.ballColor.orderIndex }.first?.ballColor
-        )
-        store.addGame(game)
+
+        if var existing = editingGame {
+            existing.title = finalTitle
+            existing.format = format
+            existing.courseName = courseName
+            existing.isRated = isRated
+            existing.players = cleanedPlayers
+            if existing.currentTurnColor == nil || !cleanedPlayers.contains(where: { $0.ballColor == existing.currentTurnColor }) {
+                existing.currentTurnColor = cleanedPlayers.sorted { $0.ballColor.orderIndex < $1.ballColor.orderIndex }.first?.ballColor
+            }
+            store.updateGame(existing)
+        } else {
+            let game = CroquetGame(
+                title: finalTitle,
+                format: format,
+                courseName: courseName,
+                isRated: isRated,
+                status: .ongoing,
+                players: cleanedPlayers,
+                currentTurnColor: cleanedPlayers.sorted { $0.ballColor.orderIndex < $1.ballColor.orderIndex }.first?.ballColor
+            )
+            store.addGame(game)
+        }
         dismiss()
     }
 }

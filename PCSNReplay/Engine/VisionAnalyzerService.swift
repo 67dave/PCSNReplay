@@ -123,6 +123,7 @@ struct VisionAnalyzerService {
         OFFICIAL POISON CROQUET RULES:
         - Order: blue, red, black, yellow, green, orange.
         - "YOU" on screen is Dave. Trust ball color, NOT player banners (replay banners can be wrong).
+        - AUTO-DETECT GAME & PLAYERS: Always inspect the scoreboard, turn HUD, ball colors, and course visuals to fill in `detectedGameInfo` (players + ball colors + teams + nextWicket + courseName + format + suggestedTitle). Include every player visible on the scoreboard or lawn, mapping "YOU" to "Dave".
         - Clear wicket = +1 shot (wipes saved shots). Two wickets in 1 stroke = +2.
         - Hit live ball = +2 shots (stacks, including with wicket on same stroke). Repeat hit before next wicket = dead ball (0).
         - Turn/poison stake = +1 shot (wipes saved). Poison stake makes ball poison.
@@ -143,6 +144,21 @@ struct VisionAnalyzerService {
           "spoilersNote": "e.g., Crop top scoreboard banner that shows final result",
           "missingTurnDetected": false,
           "missingTurnExplanation": "",
+          "detectedGameInfo": {
+            "suggestedTitle": "Short match title e.g. Dave & Pete vs Mike VR & Bob",
+            "courseName": "Detected course name e.g. Dino Valley (or null if unclear)",
+            "format": "FFA (1-Ball) | FFA (2-Ball) | 2v2 Teams | 1v1 (or null if unclear)",
+            "isRated": false,
+            "players": [
+              {
+                "playerName": "Dave",
+                "ballColor": "red",
+                "teamName": "Team 1 or null",
+                "nextWicket": 4,
+                "isPoison": false
+              }
+            ]
+          },
           "shots": [
             {
               "shotNumber": 1,
@@ -213,7 +229,7 @@ struct VisionAnalyzerService {
         prompt: String,
         images: [(name: String, base64: String)]
     ) async throws -> String {
-        let model = "gemini-2.5-flash"
+        let model = "gemini-3.5-flash-lite"
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(apiKey)") else {
             throw AnalyzerError.networkError("Invalid Gemini URL")
         }
@@ -317,6 +333,22 @@ struct VisionAnalyzerService {
 
     // MARK: - JSON Parsing
 
+    private struct RawDetectedPlayerDTO: Decodable {
+        var playerName: String
+        var ballColor: String
+        var teamName: String?
+        var nextWicket: Int?
+        var isPoison: Bool?
+    }
+
+    private struct RawDetectedGameInfoDTO: Decodable {
+        var suggestedTitle: String?
+        var courseName: String?
+        var format: String?
+        var isRated: Bool?
+        var players: [RawDetectedPlayerDTO]?
+    }
+
     private struct RawAnalysisDTO: Decodable {
         var summary: String
         var detectedReplaySpeed: String?
@@ -324,6 +356,7 @@ struct VisionAnalyzerService {
         var spoilersNote: String?
         var missingTurnDetected: Bool?
         var missingTurnExplanation: String?
+        var detectedGameInfo: RawDetectedGameInfoDTO?
         var shots: [RawShotDTO]?
         var highlights: [RawHighlightDTO]?
         var openQuestions: [String]?
@@ -479,6 +512,55 @@ struct VisionAnalyzerService {
             )
         }
 
+        let detectedGameInfo: DetectedGameInfo? = dto.detectedGameInfo.map { info in
+            let parsedPlayers: [DetectedPlayerInfo] = (info.players ?? []).compactMap { p in
+                guard let color = BallColor(rawValue: p.ballColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else {
+                    return nil
+                }
+                var name = p.playerName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if name.caseInsensitiveCompare("YOU") == .orderedSame {
+                    name = "Dave"
+                }
+                if name.isEmpty {
+                    name = color.displayName
+                }
+                let cleanedTeam = p.teamName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalTeam = (cleanedTeam == nil || cleanedTeam == "" || cleanedTeam?.lowercased() == "null") ? nil : cleanedTeam
+                return DetectedPlayerInfo(
+                    playerName: name,
+                    ballColor: color,
+                    teamName: finalTeam,
+                    nextWicket: p.nextWicket,
+                    isPoison: p.isPoison
+                )
+            }
+            let parsedFormat: GameFormat? = {
+                guard let raw = info.format?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty, raw != "null" else {
+                    return nil
+                }
+                if let exact = GameFormat.allCases.first(where: { $0.rawValue.lowercased() == raw }) {
+                    return exact
+                }
+                if raw.contains("2v2") || raw.contains("team") { return .teamsTwoVsTwo }
+                if raw.contains("1v1") || raw.contains("head") { return .headToHead }
+                if raw.contains("2-ball") || raw.contains("two") { return .freeForAllTwoBall }
+                if raw.contains("ffa") || raw.contains("1-ball") { return .freeForAllOneBall }
+                return nil
+            }()
+            let cleanCourse = info.courseName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalCourse = (cleanCourse == nil || cleanCourse == "" || cleanCourse?.lowercased() == "null") ? nil : cleanCourse
+            let cleanTitle = info.suggestedTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalTitle = (cleanTitle == nil || cleanTitle == "" || cleanTitle?.lowercased() == "null") ? nil : cleanTitle
+
+            return DetectedGameInfo(
+                suggestedTitle: finalTitle,
+                courseName: finalCourse,
+                format: parsedFormat,
+                isRated: info.isRated,
+                players: parsedPlayers
+            )
+        }
+
         return ReplayAnalysisResult(
             summary: dto.summary,
             detectedReplaySpeed: dto.detectedReplaySpeed ?? "Unknown",
@@ -486,6 +568,7 @@ struct VisionAnalyzerService {
             spoilersNote: dto.spoilersNote ?? "",
             missingTurnDetected: dto.missingTurnDetected ?? false,
             missingTurnExplanation: dto.missingTurnExplanation ?? "",
+            detectedGameInfo: detectedGameInfo,
             shots: shots,
             highlights: highlights,
             openQuestions: dto.openQuestions ?? [],

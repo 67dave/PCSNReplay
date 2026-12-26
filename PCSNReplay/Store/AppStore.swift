@@ -105,6 +105,55 @@ final class AppStore: ObservableObject {
         save()
     }
 
+    @discardableResult
+    func createQuickAutoDetectGame() -> CroquetGame {
+        let game = CroquetGame(
+            title: "New Match (Auto-Detect)",
+            format: .freeForAllOneBall,
+            courseName: "Auto-Detect",
+            isRated: false,
+            status: .ongoing,
+            players: []
+        )
+        addGame(game)
+        return game
+    }
+
+    func moveClip(_ clipID: UUID, to targetGameID: UUID) {
+        guard let cIdx = clips.firstIndex(where: { $0.id == clipID }),
+              let targetIdx = games.firstIndex(where: { $0.id == targetGameID }) else { return }
+        let oldGameID = clips[cIdx].gameID
+        guard oldGameID != targetGameID else { return }
+
+        // Remove from old game
+        if let oldIdx = games.firstIndex(where: { $0.id == oldGameID }) {
+            games[oldIdx].replayIDs.removeAll { $0 == clipID }
+            games[oldIdx].updatedAt = Date()
+        }
+
+        // Avoid duplicate "Clip N" label in destination game
+        let destClips = clips(for: targetGameID)
+        let currentLabel = clips[cIdx].label
+        if destClips.contains(where: { $0.label == currentLabel }) {
+            clips[cIdx].label = "Clip \(destClips.count + 1)"
+        }
+
+        // Attach to destination game
+        clips[cIdx].gameID = targetGameID
+        if !games[targetIdx].replayIDs.contains(clipID) {
+            games[targetIdx].replayIDs.append(clipID)
+        }
+        games[targetIdx].updatedAt = Date()
+        save()
+    }
+
+    @discardableResult
+    func createGameAndMoveClip(_ clipID: UUID) -> CroquetGame {
+        let newGame = createQuickAutoDetectGame()
+        moveClip(clipID, to: newGame.id)
+        return newGame
+    }
+
     func updateGame(_ game: CroquetGame) {
         if let idx = games.firstIndex(where: { $0.id == game.id }) {
             var copy = game
@@ -247,8 +296,10 @@ final class AppStore: ObservableObject {
                 clips[freshIdx].state = .complete
                 progressByClip[clipID] = nil
 
-                // Automatically update the parent game's running state
+                // Automatically populate detected game info (players, ball colors, course, format, title)
+                // and then update the parent game's running state
                 if let gIdx = games.firstIndex(where: { $0.id == game.id }) {
+                    games[gIdx] = applyDetectedGameInfo(from: result, to: games[gIdx])
                     games[gIdx] = PoisonCroquetRules.apply(shots: result.shots, to: games[gIdx])
                 }
                 save()
@@ -296,6 +347,85 @@ final class AppStore: ObservableObject {
         analysis.shots = PoisonCroquetRules.validateAndAnnotate(analysis.shots, initialGame: game(for: clips[cIdx].gameID))
         clips[cIdx].analysis = analysis
         save()
+    }
+
+    private func applyDetectedGameInfo(from result: ReplayAnalysisResult, to game: CroquetGame) -> CroquetGame {
+        var updated = game
+        let wasEmptyRoster = updated.players.isEmpty
+        let detected = result.detectedGameInfo
+
+        // Merge detected players (or fall back to unique ballColor/playerName pairs from shots)
+        var detectedPlayers = detected?.players ?? []
+        if detectedPlayers.isEmpty {
+            var seenColors: Set<BallColor> = []
+            for shot in result.shots where !seenColors.contains(shot.ballColor) {
+                seenColors.insert(shot.ballColor)
+                let cleanName = shot.playerName.caseInsensitiveCompare("YOU") == .orderedSame ? "Dave" : shot.playerName
+                detectedPlayers.append(DetectedPlayerInfo(
+                    playerName: cleanName.isEmpty ? shot.ballColor.displayName : cleanName,
+                    ballColor: shot.ballColor,
+                    teamName: nil,
+                    nextWicket: shot.clearedWickets.first,
+                    isPoison: shot.isPoisonBall
+                ))
+            }
+        }
+
+        for dp in detectedPlayers {
+            if let existingIdx = updated.players.firstIndex(where: { $0.ballColor == dp.ballColor }) {
+                // Upgrade generic ball-color placeholder name if AI detected a real player name
+                let currentName = updated.players[existingIdx].playerName
+                if currentName.isEmpty || currentName.caseInsensitiveCompare(dp.ballColor.displayName) == .orderedSame {
+                    updated.players[existingIdx].playerName = dp.playerName
+                }
+                if updated.players[existingIdx].teamName == nil, let team = dp.teamName {
+                    updated.players[existingIdx].teamName = team
+                }
+            } else {
+                var newPlayer = PlayerBall(
+                    playerName: dp.playerName,
+                    ballColor: dp.ballColor,
+                    teamName: dp.teamName
+                )
+                if let w = dp.nextWicket, w >= 1 {
+                    newPlayer.nextWicket = w
+                }
+                if let poison = dp.isPoison {
+                    newPlayer.isPoison = poison
+                }
+                updated.players.append(newPlayer)
+            }
+        }
+
+        if let course = detected?.courseName, !course.isEmpty,
+           (updated.courseName.isEmpty || updated.courseName == "Auto-Detect") {
+            updated.courseName = course
+        }
+
+        if wasEmptyRoster, let format = detected?.format {
+            updated.format = format
+        }
+
+        if wasEmptyRoster, let rated = detected?.isRated {
+            updated.isRated = rated
+        }
+
+        let isPlaceholderTitle = updated.title == "New Match (Auto-Detect)"
+            || updated.title == "Poison Croquet Match"
+            || updated.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isPlaceholderTitle {
+            if let suggested = detected?.suggestedTitle, !suggested.isEmpty {
+                updated.title = suggested
+            } else if !updated.players.isEmpty {
+                updated.title = updated.orderedPlayers.map(\.playerName).prefix(4).joined(separator: " vs ")
+            }
+        }
+
+        if updated.currentTurnColor == nil {
+            updated.currentTurnColor = updated.orderedPlayers.first?.ballColor
+        }
+
+        return updated
     }
 
     func deleteClip(_ clip: ReplayClip) {

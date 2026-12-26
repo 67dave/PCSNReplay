@@ -2,6 +2,7 @@ import SwiftUI
 
 struct GamesListView: View {
     @EnvironmentObject var store: AppStore
+    @State private var navPath = NavigationPath()
     @State private var showingNewGame = false
     @State private var showingSettings = false
     @State private var exportedZipURL: URL?
@@ -13,7 +14,7 @@ struct GamesListView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navPath) {
             ZStack {
                 PCSNStudioBackground()
 
@@ -25,10 +26,11 @@ struct GamesListView: View {
                             readyCount: analyzedCount
                         )
 
-                        // Quick Action Strip (New Game + Export All Recordings ZIP)
+                        // Quick Action Strip (Instant Auto-Detect Game + Export All Recordings ZIP)
                         HStack(spacing: 10) {
                             Button {
-                                showingNewGame = true
+                                let newGame = store.createQuickAutoDetectGame()
+                                navPath.append(newGame.id)
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "plus.circle.fill")
@@ -41,6 +43,13 @@ struct GamesListView: View {
                                 .foregroundStyle(PCSNTheme.navy)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .shadow(color: PCSNTheme.lime.opacity(0.28), radius: 8, y: 3)
+                            }
+                            .contextMenu {
+                                Button {
+                                    showingNewGame = true
+                                } label: {
+                                    Label("Manual Game Setup…", systemImage: "slider.horizontal.3")
+                                }
                             }
 
                             Menu {
@@ -187,7 +196,7 @@ struct GamesListView: View {
                 .font(.headline.bold())
                 .foregroundStyle(PCSNTheme.white)
 
-            Text("Create a game to lock in player ball colors, drop in your screen recordings, and let your iPhone detect strikes, chimes, map peeks, and PCSN highlights.")
+            Text("Tap New Game, drop in your screen recordings, and let PCSN Replay auto-detect players, ball colors, strikes, chimes, map peeks, and highlights.")
                 .font(.caption)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(PCSNTheme.ice.opacity(0.85))
@@ -239,30 +248,46 @@ private struct GameCardRow: View {
                     .clipShape(Capsule())
             }
 
-            // Glossy 3D ball chips in official turn order
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(game.orderedPlayers) { p in
-                        HStack(spacing: 6) {
-                            CroquetBallSphere(color: p.ballColor, size: 12, isPoison: p.isPoison)
-                            Text(p.playerName)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(p.isEliminated ? PCSNTheme.ice.opacity(0.45) : PCSNTheme.white)
-                                .strikethrough(p.isEliminated)
-                            Text(p.statusBadgeText)
-                                .font(.system(size: 10, weight: .black))
-                                .foregroundStyle(p.isPoison ? PCSNTheme.gold : PCSNTheme.lime)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(PCSNTheme.navyDeep.opacity(0.75))
-                        .overlay(
-                            Capsule().stroke(
-                                p.isPoison ? PCSNTheme.gold.opacity(0.45) : PCSNTheme.ice.opacity(0.15),
-                                lineWidth: 1
+            // Glossy 3D ball chips in official turn order (or auto-detect placeholder)
+            if game.orderedPlayers.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.caption2)
+                        .foregroundStyle(PCSNTheme.lime)
+                    Text("Players & ball colors auto-detect from clip")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(PCSNTheme.ice.opacity(0.85))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(PCSNTheme.navyDeep.opacity(0.75))
+                .overlay(Capsule().stroke(PCSNTheme.lime.opacity(0.28), lineWidth: 1))
+                .clipShape(Capsule())
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(game.orderedPlayers) { p in
+                            HStack(spacing: 6) {
+                                CroquetBallSphere(color: p.ballColor, size: 12, isPoison: p.isPoison)
+                                Text(p.playerName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(p.isEliminated ? PCSNTheme.ice.opacity(0.45) : PCSNTheme.white)
+                                    .strikethrough(p.isEliminated)
+                                Text(p.statusBadgeText)
+                                    .font(.system(size: 10, weight: .black))
+                                    .foregroundStyle(p.isPoison ? PCSNTheme.gold : PCSNTheme.lime)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(PCSNTheme.navyDeep.opacity(0.75))
+                            .overlay(
+                                Capsule().stroke(
+                                    p.isPoison ? PCSNTheme.gold.opacity(0.45) : PCSNTheme.ice.opacity(0.15),
+                                    lineWidth: 1
+                                )
                             )
-                        )
-                        .clipShape(Capsule())
+                            .clipShape(Capsule())
+                        }
                     }
                 }
             }

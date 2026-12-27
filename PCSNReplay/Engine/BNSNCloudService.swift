@@ -325,8 +325,13 @@ struct BNSNCloudService {
     /// Builds the `facts` dictionary matching `PCSN-APP-FORMAT.md`.
     static func buildFacts(game: CroquetGame, includeNextWickets: Bool) -> [String: Any] {
         var facts: [String: Any] = [:]
-        if !game.courseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            facts["course"] = game.courseName
+        let trimmedCourse = game.courseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerCourse = trimmedCourse.lowercased()
+        if !trimmedCourse.isEmpty
+            && lowerCourse != "auto-detect"
+            && lowerCourse != "custom course"
+            && lowerCourse != "unknown" {
+            facts["course"] = trimmedCourse
         }
         let fmt: String = {
             switch game.format {
@@ -421,7 +426,7 @@ struct BNSNCloudService {
 
         var root: [String: Any] = [
             "schema_version": 1,
-            "script_version": "iOS-1.0.0",
+            "script_version": "iOS-1.1.0",
             "video": clip.originalFilename,
             "duration": clip.artifacts?.durationSeconds ?? 0,
             "start": clip.artifacts?.usableStart ?? 0,

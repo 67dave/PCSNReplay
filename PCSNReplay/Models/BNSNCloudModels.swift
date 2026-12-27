@@ -75,3 +75,37 @@ struct BNSNBroadcastDetail: Identifiable, Hashable {
         files.filter(\.isVideo)
     }
 }
+
+// MARK: - Website v0.217 PCSN Games & Replays (`PCSN-APP-FORMAT.md`)
+
+struct BNSNPCSNAutoMatch: Hashable {
+    let gameID: Int?
+    let why: String
+    let sure: Bool
+    let maybeGameIDs: [Int]
+}
+
+struct BNSNPCSNReplay: Identifiable, Hashable {
+    let id: Int
+    let localID: String?
+    let title: String
+    let gameID: Int?
+    let gameFrom: String // "auto" or "hand"
+    let autoMatch: BNSNPCSNAutoMatch?
+    let seconds: Double?
+    let recordedAt: String?
+    let files: [BNSNCloudFile]
+}
+
+struct BNSNPCSNGame: Identifiable, Hashable {
+    let id: Int
+    let localID: String?
+    let title: String
+    let status: String // "ongoing" or "finished"
+    let course: String?
+    let format: String?
+    let balls: Int?
+    let replayCount: Int
+    let replays: [BNSNPCSNReplay]
+    let files: [BNSNCloudFile]
+}

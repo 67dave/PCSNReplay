@@ -89,6 +89,7 @@ struct CroquetGame: Codable, Identifiable, Hashable {
     var currentTurnColor: BallColor?
     var missingTurnsNote: String = ""
     var notes: String = ""
+    var serverGameID: Int?
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
     var replayIDs: [UUID] = []

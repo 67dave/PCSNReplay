@@ -203,6 +203,278 @@ struct BNSNCloudService {
         throw CloudError.httpError(http.statusCode, message)
     }
 
+    // MARK: - Website v0.217 PCSN Games & Replays (`PCSN-APP-FORMAT.md`)
+
+    func fetchPCSNGames() async throws -> [BNSNPCSNGame] {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        let data = try await get(urlString: "\(cleanBase)/bnadmin/api/pcsn/games")
+        let root = try JSONSerialization.jsonObject(with: data)
+        let list: [[String: Any]]
+        if let arr = root as? [[String: Any]] {
+            list = arr
+        } else if let dict = root as? [String: Any], let arr = dict["games"] as? [[String: Any]] {
+            list = arr
+        } else {
+            throw CloudError.invalidPayload("Expected PCSN games list")
+        }
+        return list.compactMap { parsePCSNGame($0) }
+    }
+
+    /// Creates or idempotently fetches a PCSN game on `bnsn.online` using `local_id` UUID.
+    func upsertPCSNGame(_ game: CroquetGame) async throws -> BNSNPCSNGame {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        var payload: [String: Any] = [
+            "local_id": game.id.uuidString,
+            "title": game.title,
+            "status": game.status == .finished ? "finished" : "ongoing",
+            "facts": Self.buildFacts(game: game, includeNextWickets: true)
+        ]
+        if !game.notes.isEmpty {
+            payload["notes"] = game.notes
+        }
+        let data = try await postJSON(urlString: "\(cleanBase)/bnadmin/api/pcsn/games", body: payload)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let parsed = parsePCSNGame((root["game"] as? [String: Any]) ?? root) else {
+            throw CloudError.invalidPayload("Expected PCSN game object")
+        }
+        return parsed
+    }
+
+    /// Saves a PCSN replay on `bnsn.online` using `local_id` UUID; site auto-matches or uses explicit `serverGameID`.
+    func upsertPCSNReplay(clip: ReplayClip, game: CroquetGame, explicitServerGameID: Int? = nil) async throws -> BNSNPCSNReplay {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        // Per PCSN-APP-FORMAT.md: omit "next" on in-game 2x replays where scoreboard can show live game
+        let isInGameReplay = (clip.analysis?.detectedReplaySpeed.lowercased().contains("2x") ?? false)
+            || (clip.analysis?.detectedReplaySpeed.lowercased().contains("replay") ?? false)
+
+        var payload: [String: Any] = [
+            "local_id": clip.id.uuidString,
+            "title": "\(game.title) — \(clip.label)",
+            "recorded_at": iso.string(from: clip.importedAt),
+            "facts": Self.buildFacts(game: game, includeNextWickets: !isInGameReplay)
+        ]
+        if let dur = clip.artifacts?.durationSeconds {
+            payload["seconds"] = (dur * 10.0).rounded() / 10.0
+        }
+        if let summary = clip.analysis?.summary, !summary.isEmpty {
+            payload["notes"] = summary
+        }
+        if let gid = explicitServerGameID {
+            payload["game"] = gid
+        }
+
+        let data = try await postJSON(urlString: "\(cleanBase)/bnadmin/api/pcsn/replays", body: payload)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let parsed = parsePCSNReplay((root["replay"] as? [String: Any]) ?? root) else {
+            throw CloudError.invalidPayload("Expected PCSN replay object")
+        }
+        return parsed
+    }
+
+    /// Uploads files (stills, sounds.csv, report.md, shots.json, and/or raw video) to a `pcsn_replay=<id>`.
+    func uploadPCSNReplayFiles(
+        serverReplayID: Int,
+        note: String,
+        files: [(name: String, data: Data, mimeType: String)]
+    ) async throws {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        guard let url = URL(string: "\(cleanBase)/bnadmin/handoffs/post") else {
+            throw CloudError.invalidURL("\(cleanBase)/bnadmin/handoffs/post")
+        }
+
+        let boundary = "PCSNReplayBoundary-\(UUID().uuidString)"
+        var body = Data()
+        func appendField(_ name: String, _ value: String) {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(value)\r\n".data(using: .utf8)!)
+        }
+
+        appendField("pcsn_replay", "\(serverReplayID)")
+        appendField("note", note)
+
+        for f in files {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"files\"; filename=\"\(f.name)\"\r\n".data(using: .utf8)!)
+            body.append("Content-Type: \(f.mimeType)\r\n\r\n".data(using: .utf8)!)
+            body.append(f.data)
+            body.append("\r\n".data(using: .utf8)!)
+        }
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 300
+        req.httpBody = body
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw CloudError.invalidPayload("No HTTP response")
+        }
+        if (200..<300).contains(http.statusCode) { return }
+        let message = parseErrorMessage(data)
+        if message.lowercased().contains("already has that file") { return }
+        throw CloudError.httpError(http.statusCode, message)
+    }
+
+    /// Builds the `facts` dictionary matching `PCSN-APP-FORMAT.md`.
+    static func buildFacts(game: CroquetGame, includeNextWickets: Bool) -> [String: Any] {
+        var facts: [String: Any] = [:]
+        if !game.courseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            facts["course"] = game.courseName
+        }
+        let fmt: String = {
+            switch game.format {
+            case .headToHead: return "1v1"
+            case .teamsTwoVsTwo: return "2v2"
+            case .freeForAllOneBall: return "1-ball"
+            case .freeForAllTwoBall: return "2-ball"
+            }
+        }()
+        facts["format"] = fmt
+        if !game.players.isEmpty {
+            facts["balls"] = game.players.count
+            let playersArr: [[String: Any]] = game.orderedPlayers.map { p in
+                var d: [String: Any] = [
+                    "ball": p.ballColor.rawValue,
+                    "name": p.playerName
+                ]
+                if let team = p.teamName, !team.isEmpty {
+                    d["team"] = team
+                }
+                if includeNextWickets {
+                    if p.isEliminated {
+                        d["next"] = "out"
+                    } else if p.isPoison {
+                        d["next"] = "poison"
+                    } else if p.nextWicket == 15 {
+                        d["next"] = "stake"
+                    } else if (1...14).contains(p.nextWicket) {
+                        d["next"] = "\(p.nextWicket)"
+                    }
+                }
+                return d
+            }
+            facts["players"] = playersArr
+        }
+        return facts
+    }
+
+    /// Builds a shared `shots.json` compatible with both Clash Replay App (`#171`) and Core (`#173`).
+    static func buildShotsJSONData(game: CroquetGame, clip: ReplayClip) -> Data? {
+        let audioSilent = (clip.artifacts?.sounds.isEmpty ?? true)
+        let standings: [[String: Any]] = game.orderedPlayers.map { p in
+            [
+                "color": p.ballColor.rawValue.uppercased(),
+                "name": p.playerName,
+                "wicket": p.nextWicket
+            ]
+        }
+        let shotsArr: [[String: Any]] = (clip.analysis?.shots ?? []).map { s in
+            [
+                "shotNumber": s.shotNumber,
+                "time": s.struckTime,
+                "player": s.ballColor.rawValue.uppercased(),
+                "playerName": s.playerName,
+                "shotsLeft": s.shotsLeftAfter.map { "\($0) SHOT" } ?? "",
+                "event": s.actionSummary,
+                "detail": s.actionSummary,
+                "confidence": s.confidence.rawValue.lowercased()
+            ]
+        }
+        var root: [String: Any] = [
+            "schema_version": 1,
+            "source": "PCSNReplay-iOS",
+            "audioSilent": audioSilent,
+            "standings": standings,
+            "shots": shotsArr,
+            "visualMomentTimes": (clip.artifacts?.sounds.map(\.time) ?? [])
+        ]
+        if let hash = clip.contentHash { root["video_sha256"] = hash }
+        if let s = clip.artifacts?.usableStart { root["usable_start"] = s }
+        if let e = clip.artifacts?.usableEnd { root["usable_end"] = e }
+        return try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    private func postJSON(urlString: String, body: [String: Any]) async throws -> Data {
+        guard let url = URL(string: urlString) else {
+            throw CloudError.invalidURL(urlString)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.timeoutInterval = 30
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw CloudError.invalidPayload("No HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw CloudError.httpError(http.statusCode, parseErrorMessage(data))
+        }
+        return data
+    }
+
+    private func parsePCSNGame(_ dict: [String: Any]) -> BNSNPCSNGame? {
+        guard let id = intVal(dict["id"]) else { return nil }
+        let title = stringVal(dict["title"]) ?? "Game #\(id)"
+        let status = stringVal(dict["status"]) ?? "ongoing"
+        let known = (dict["known"] as? [String: Any]) ?? (dict["facts"] as? [String: Any]) ?? [:]
+        let rawReplays = (dict["replays"] as? [[String: Any]]) ?? []
+        let replays = rawReplays.compactMap { parsePCSNReplay($0) }
+        let files = (dict["files"] as? [[String: Any]] ?? []).compactMap { parseCloudFile($0) }
+        return BNSNPCSNGame(
+            id: id,
+            localID: stringVal(dict["local_id"]),
+            title: title,
+            status: status,
+            course: stringVal(known["course"]),
+            format: stringVal(known["format"]),
+            balls: intVal(known["balls"]),
+            replayCount: replays.count,
+            replays: replays,
+            files: files
+        )
+    }
+
+    private func parsePCSNReplay(_ dict: [String: Any]) -> BNSNPCSNReplay? {
+        guard let id = intVal(dict["id"]) else { return nil }
+        let title = stringVal(dict["title"]) ?? "Replay #\(id)"
+        let gameID = intVal(dict["game"])
+        let gameFrom = stringVal(dict["game_from"]) ?? "auto"
+        var autoMatch: BNSNPCSNAutoMatch? = nil
+        if let auto = dict["auto"] as? [String: Any] {
+            let maybes = (auto["maybe"] as? [Any] ?? []).compactMap { intVal($0) }
+            autoMatch = BNSNPCSNAutoMatch(
+                gameID: intVal(auto["game"]),
+                why: stringVal(auto["why"]) ?? "",
+                sure: (auto["sure"] as? Bool) ?? false,
+                maybeGameIDs: maybes
+            )
+        }
+        let files = (dict["files"] as? [[String: Any]] ?? []).compactMap { parseCloudFile($0) }
+        let sec = (dict["seconds"] as? Double) ?? (dict["seconds"] as? NSNumber)?.doubleValue
+        return BNSNPCSNReplay(
+            id: id,
+            localID: stringVal(dict["local_id"]),
+            title: title,
+            gameID: gameID,
+            gameFrom: gameFrom,
+            autoMatch: autoMatch,
+            seconds: sec,
+            recordedAt: stringVal(dict["recorded_at"]),
+            files: files
+        )
+    }
+
     // MARK: - HTTP & Parsing Helpers
 
     private func get(urlString: String) async throws -> Data {

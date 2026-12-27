@@ -8,6 +8,7 @@ struct GameDetailView: View {
     @State private var selectedVideoItems: [PhotosPickerItem] = []
     @State private var isImporting = false
     @State private var isExportingZip = false
+    @State private var isSyncingCloud = false
     @State private var exportedZipURLs: [URL] = []
     @State private var exportError: String?
     @State private var showingEditGame = false
@@ -274,9 +275,65 @@ struct GameDetailView: View {
                 .disabled(gameClips.isEmpty || isExportingZip)
             }
 
+            if store.hasBNSNConnection {
+                Menu {
+                    Button {
+                        syncToCloud(includeRawVideos: false)
+                    } label: {
+                        Label("Sync Game, Scans & Reports (Fast)", systemImage: "icloud.and.arrow.up")
+                    }
+                    Button {
+                        syncToCloud(includeRawVideos: true)
+                    } label: {
+                        Label("Sync Everything + Raw Videos", systemImage: "video.badge.waveform")
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isSyncingCloud {
+                            ProgressView().tint(PCSNTheme.lime)
+                        } else {
+                            Image(systemName: "icloud.and.arrow.up.fill")
+                                .foregroundStyle(PCSNTheme.lime)
+                        }
+                        Text(isSyncingCloud ? "Syncing to bnsn.online…" : (game.serverGameID.map { "Sync to bnsn.online (Game #\($0))" } ?? "Sync Game to bnsn.online"))
+                            .font(.subheadline.bold())
+                            .foregroundStyle(PCSNTheme.white)
+                        Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.caption.bold())
+                            .foregroundStyle(PCSNTheme.ice)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(PCSNTheme.panel)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(PCSNTheme.lime.opacity(0.35), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .disabled(isSyncingCloud)
+            }
+
             Text("Tip: Open the overhead map for 1 sec at the start of a clip so the phone auto-captures it. Use Zip Clips anytime to package every recording into one .zip.")
                 .font(.caption2)
                 .foregroundStyle(PCSNTheme.ice.opacity(0.78))
+        }
+    }
+
+    private func syncToCloud(includeRawVideos: Bool) {
+        exportError = nil
+        isSyncingCloud = true
+        Task {
+            do {
+                let msg = try await store.syncGameToBNSN(gameID: gameID, includeRawVideos: includeRawVideos)
+                withAnimation { statusToast = msg }
+                try? await Task.sleep(for: .seconds(3))
+                withAnimation { statusToast = nil }
+            } catch {
+                exportError = error.localizedDescription
+            }
+            isSyncingCloud = false
         }
     }
 

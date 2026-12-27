@@ -155,6 +155,9 @@ struct ReplayClip: Codable, Identifiable, Hashable {
     var artifactsFolderRelativePath: String
     var contentHash: String?
     var photoAssetIdentifier: String?
+    var serverReplayID: Int?
+    var serverGameID: Int?
+    var serverAutoMatchNote: String?
     var importedAt: Date = Date()
     var state: ReplayProcessingState = .imported
     var errorMessage: String?

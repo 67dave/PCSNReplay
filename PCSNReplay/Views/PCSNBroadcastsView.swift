@@ -65,6 +65,47 @@ struct PCSNBroadcastsView: View {
                                     }
                                 }
                             }
+
+                            if !store.pcsnCloudGames.isEmpty {
+                                BroadcastSectionHeader(
+                                    title: "PCSN Cloud Games",
+                                    trailingText: "\(store.pcsnCloudGames.count) synced"
+                                )
+                                .padding(.top, 8)
+
+                                LazyVStack(spacing: 12) {
+                                    ForEach(store.pcsnCloudGames) { cg in
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            HStack {
+                                                Text(cg.title)
+                                                    .font(.headline.bold())
+                                                    .foregroundStyle(PCSNTheme.white)
+                                                Spacer()
+                                                Text("GAME #\(cg.id)")
+                                                    .font(.system(size: 10, weight: .black))
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 3)
+                                                    .background(PCSNTheme.lime.opacity(0.18))
+                                                    .foregroundStyle(PCSNTheme.lime)
+                                                    .clipShape(Capsule())
+                                            }
+                                            HStack(spacing: 10) {
+                                                if let course = cg.course {
+                                                    Text(course)
+                                                }
+                                                if let fmt = cg.format {
+                                                    Text("· \(fmt)")
+                                                }
+                                                Text("· \(cg.replayCount) replay\(cg.replayCount == 1 ? "" : "s")")
+                                            }
+                                            .font(.caption)
+                                            .foregroundStyle(PCSNTheme.ice)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .pcsnCard(accentStripe: PCSNTheme.gold)
+                                    }
+                                }
+                            }
                         }
                     }
                     .padding(16)

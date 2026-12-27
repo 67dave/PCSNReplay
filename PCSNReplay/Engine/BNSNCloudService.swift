@@ -365,39 +365,80 @@ struct BNSNCloudService {
         return facts
     }
 
-    /// Builds a shared `shots.json` compatible with both Clash Replay App (`#171`) and Core (`#173`).
-    static func buildShotsJSONData(game: CroquetGame, clip: ReplayClip) -> Data? {
+    /// Saves the versioned `/save` JSON object on a PCSN replay (`PUT /bnadmin/api/pcsn/replays/<id>/save`).
+    func savePCSNReplayJSON(serverReplayID: Int, baseVersion: Int = 0, content: [String: Any]) async throws {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        let urlStr = "\(cleanBase)/bnadmin/api/pcsn/replays/\(serverReplayID)/save"
+        guard let url = URL(string: urlStr) else { throw CloudError.invalidURL(urlStr) }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "PUT"
+        req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 30
+        let payload: [String: Any] = ["base_version": baseVersion, "content": content]
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { return }
+        // If 409 stale, retry once with the server's current version
+        if http.statusCode == 409,
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let cur = root["current"] as? [String: Any],
+           let curVer = intVal(cur["version"]) {
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": curVer, "content": content])
+            _ = try await URLSession.shared.data(for: req)
+        }
+    }
+
+    /// Builds a unified `shots.json` object matching `croquet_scan.py v1.0.0` (`schema_version: 1`).
+    static func buildShotsJSONObject(game: CroquetGame, clip: ReplayClip) -> [String: Any]? {
         let audioSilent = (clip.artifacts?.sounds.isEmpty ?? true)
-        let standings: [[String: Any]] = game.orderedPlayers.map { p in
+        let playersArr: [[String: Any]] = game.orderedPlayers.map { p in
             [
                 "color": p.ballColor.rawValue.uppercased(),
                 "name": p.playerName,
                 "wicket": p.nextWicket
             ]
         }
-        let shotsArr: [[String: Any]] = (clip.analysis?.shots ?? []).map { s in
+        let eventsArr: [[String: Any]] = (clip.analysis?.shots ?? []).map { s in
             [
-                "shotNumber": s.shotNumber,
-                "time": s.struckTime,
-                "player": s.ballColor.rawValue.uppercased(),
-                "playerName": s.playerName,
-                "shotsLeft": s.shotsLeftAfter.map { "\($0) SHOT" } ?? "",
+                "t": s.struckTime,
+                "ball": s.ballColor.rawValue.uppercased(),
                 "event": s.actionSummary,
-                "detail": s.actionSummary,
-                "confidence": s.confidence.rawValue.lowercased()
+                "shots_left": s.shotsLeftAfter.map { "\($0) SHOT" } ?? "",
+                "sure": s.confidence != .check,
+                "detail": s.actionSummary
             ]
         }
+        let mapsArr: [[String: Any]] = zip(
+            clip.artifacts?.mapTimestamps ?? [],
+            clip.artifacts?.mapImageNames ?? []
+        ).map { t, name in ["t": t, "still": name] }
+        let needsPerson: [String] = (clip.analysis?.shots ?? [])
+            .filter { $0.confidence == .check }
+            .map { "Shot \($0.shotNumber) @ \($0.formattedStruck): \($0.checkReason ?? $0.actionSummary)" }
+
         var root: [String: Any] = [
             "schema_version": 1,
-            "source": "PCSNReplay-iOS",
-            "audioSilent": audioSilent,
-            "standings": standings,
-            "shots": shotsArr,
-            "visualMomentTimes": (clip.artifacts?.sounds.map(\.time) ?? [])
+            "script_version": "iOS-1.0.0",
+            "video": clip.originalFilename,
+            "duration": clip.artifacts?.durationSeconds ?? 0,
+            "start": clip.artifacts?.usableStart ?? 0,
+            "end": clip.artifacts?.usableEnd ?? (clip.artifacts?.durationSeconds ?? 0),
+            "audio_silent": audioSilent,
+            "players": playersArr,
+            "events": eventsArr,
+            "maps": mapsArr,
+            "needs_person": needsPerson
         ]
         if let hash = clip.contentHash { root["video_sha256"] = hash }
-        if let s = clip.artifacts?.usableStart { root["usable_start"] = s }
-        if let e = clip.artifacts?.usableEnd { root["usable_end"] = e }
+        return root
+    }
+
+    /// Builds a shared `shots.json` compatible with `croquet_scan.py v1.0.0` (`schema_version: 1`).
+    static func buildShotsJSONData(game: CroquetGame, clip: ReplayClip) -> Data? {
+        guard let root = buildShotsJSONObject(game: game, clip: clip) else { return nil }
         return try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
     }
 

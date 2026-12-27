@@ -29,6 +29,7 @@ final class AppStore: ObservableObject {
     @Published var games: [CroquetGame] = []
     @Published var clips: [ReplayClip] = []
     @Published var progressByClip: [UUID: String] = [:]
+    @Published var isLoaded: Bool = false
 
     // Settings persisted in UserDefaults
     @Published var aiProvider: AIProvider {
@@ -104,7 +105,7 @@ final class AppStore: ObservableObject {
         self.maxZipPartMB = UserDefaults.standard.object(forKey: "pcsn_max_zip_mb") as? Int ?? 400
         self.bnsnBaseURL = UserDefaults.standard.string(forKey: "pcsn_bnsn_base_url") ?? "https://bnsn.online"
         self.bnsnAPIKey = UserDefaults.standard.string(forKey: "pcsn_bnsn_api_key") ?? ""
-        load()
+        Task { await loadAsync() }
     }
 
     // MARK: - Persistence
@@ -114,13 +115,28 @@ final class AppStore: ObservableObject {
         var clips: [ReplayClip]
     }
 
+    func loadAsync() async {
+        let url = storeURL
+        let snap: StoreSnapshot? = await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? JSONDecoder().decode(StoreSnapshot.self, from: data)
+        }.value
+        if let snap {
+            self.games = snap.games
+            self.clips = snap.clips
+        }
+        self.isLoaded = true
+    }
+
     func load() {
         guard let data = try? Data(contentsOf: storeURL),
               let snap = try? JSONDecoder().decode(StoreSnapshot.self, from: data) else {
+            isLoaded = true
             return
         }
         self.games = snap.games
         self.clips = snap.clips
+        self.isLoaded = true
     }
 
     func save() {
@@ -693,6 +709,11 @@ final class AppStore: ObservableObject {
                 clips[cIdx].serverReplayID = cloudReplay.id
                 clips[cIdx].serverGameID = cloudReplay.gameID ?? cloudGame.id
                 clips[cIdx].serverAutoMatchNote = cloudReplay.autoMatch?.why
+            }
+
+            // Save versioned /save JSON on the replay (per Website v0.217 PCSN-APP-FORMAT.md)
+            if let shotsDict = BNSNCloudService.buildShotsJSONObject(game: games[gIdx], clip: clip) {
+                try? await bnsnCloudService.savePCSNReplayJSON(serverReplayID: cloudReplay.id, content: shotsDict)
             }
 
             // Gather scan files (report.md, shots.json, sounds.csv, contact sheets) + optional raw video

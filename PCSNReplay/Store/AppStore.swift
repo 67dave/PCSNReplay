@@ -42,6 +42,14 @@ final class AppStore: ObservableObject {
     @Published var autoRunAIOnImport: Bool {
         didSet { UserDefaults.standard.set(autoRunAIOnImport, forKey: "pcsn_auto_ai") }
     }
+    /// Maximum size per exported ZIP part in MB (0 = no splitting). Default: 400 MB.
+    @Published var maxZipPartMB: Int {
+        didSet { UserDefaults.standard.set(maxZipPartMB, forKey: "pcsn_max_zip_mb") }
+    }
+
+    var maxZipPartBytes: UInt64 {
+        maxZipPartMB <= 0 ? UInt64.max : UInt64(maxZipPartMB) * 1024 * 1024
+    }
 
     private let processor = OnDeviceVideoProcessor()
     private let analyzer = VisionAnalyzerService()
@@ -72,6 +80,7 @@ final class AppStore: ObservableObject {
         self.geminiAPIKey = UserDefaults.standard.string(forKey: "pcsn_gemini_key") ?? ""
         self.claudeAPIKey = UserDefaults.standard.string(forKey: "pcsn_claude_key") ?? ""
         self.autoRunAIOnImport = UserDefaults.standard.object(forKey: "pcsn_auto_ai") as? Bool ?? true
+        self.maxZipPartMB = UserDefaults.standard.object(forKey: "pcsn_max_zip_mb") as? Int ?? 400
         load()
     }
 
@@ -459,17 +468,18 @@ final class AppStore: ObservableObject {
         let baseName = "PCSN_\(folderName)_\(suffix)_\(timestamp)"
         let tempDir = FileManager.default.temporaryDirectory
 
+        let limitBytes = maxZipPartBytes
         return try await Task.detached(priority: .userInitiated) {
             try ZipPackager.createSplitZips(
                 entries: entries,
                 directory: tempDir,
                 baseName: baseName,
-                maxPartBytes: ZipPackager.defaultMaxPartBytes
+                maxPartBytes: limitBytes
             )
         }.value
     }
 
-    /// Packages ALL screen recordings across ALL games into one or more `.zip` archives (split at 400 MB).
+    /// Packages ALL screen recordings across ALL games into one or more `.zip` archives (split at `maxZipPartMB`).
     func exportAllRecordingsZip(includeArtifacts: Bool = false) async throws -> [URL] {
         var entries: [ZipPackager.Entry] = []
         for game in games {
@@ -483,13 +493,14 @@ final class AppStore: ObservableObject {
         let suffix = includeArtifacts ? "All_Games_Full" : "All_Recordings"
         let baseName = "PCSN_\(suffix)_\(timestamp)"
         let tempDir = FileManager.default.temporaryDirectory
+        let limitBytes = maxZipPartBytes
 
         return try await Task.detached(priority: .userInitiated) {
             try ZipPackager.createSplitZips(
                 entries: entries,
                 directory: tempDir,
                 baseName: baseName,
-                maxPartBytes: ZipPackager.defaultMaxPartBytes
+                maxPartBytes: limitBytes
             )
         }.value
     }

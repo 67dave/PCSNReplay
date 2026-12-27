@@ -33,6 +33,21 @@ struct SettingsView: View {
                     Text("Video decoding, strike/chime audio detection, map detection, and close-up sheets ALWAYS run 100% on your iPhone. Only the small JPEG contact sheets (~1–3 MB) are sent if you enable Vision AI.")
                 }
 
+                Section {
+                    Picker("Max Size Per ZIP", selection: $store.maxZipPartMB) {
+                        Text("100 MB").tag(100)
+                        Text("250 MB").tag(250)
+                        Text("400 MB (Default)").tag(400)
+                        Text("500 MB").tag(500)
+                        Text("1 GB").tag(1024)
+                        Text("No Split (Single ZIP)").tag(0)
+                    }
+                } header: {
+                    Text("ZIP Export")
+                } footer: {
+                    Text("When an export exceeds this limit, PCSN Studio splits it into standalone numbered ZIP files (part1ofN, part2ofN…).")
+                }
+
                 Section("PCSN Broadcast Defaults") {
                     LabeledContent("HeyGen Voice", value: PCSNPrepFormatter.heyGenVoiceName)
                     LabeledContent("Voice ID", value: String(PCSNPrepFormatter.heyGenVoiceID.prefix(12)) + "…")

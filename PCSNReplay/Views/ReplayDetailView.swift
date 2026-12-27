@@ -100,6 +100,27 @@ struct ReplayDetailView: View {
                                 Label("Move to Game", systemImage: "arrow.right.arrow.left")
                             }
 
+                            if store.hasBNSNConnection && !store.pcsnBroadcasts.isEmpty {
+                                Menu {
+                                    ForEach(store.pcsnBroadcasts) { bc in
+                                        Button("#\(bc.id) \(bc.title)") {
+                                            Task {
+                                                do {
+                                                    try await store.uploadClipScanToBroadcast(clipID: clip.id, broadcastID: bc.id)
+                                                    withAnimation { copiedBanner = "Scan sent to #\(bc.id)" }
+                                                } catch {
+                                                    withAnimation { copiedBanner = "Upload failed: \(error.localizedDescription)" }
+                                                }
+                                                try? await Task.sleep(for: .seconds(3))
+                                                withAnimation { copiedBanner = nil }
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    Label("Send Scan to PCSN Broadcast", systemImage: "icloud.and.arrow.up")
+                                }
+                            }
+
                             Button(role: .destructive) {
                                 store.deleteClip(clip)
                                 dismiss()

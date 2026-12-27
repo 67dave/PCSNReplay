@@ -24,6 +24,9 @@
 		B10000150000000000000001 /* ZipPackager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000150000000000000001 /* ZipPackager.swift */; };
 		B10000160000000000000001 /* PCSNBrandingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000160000000000000001 /* PCSNBrandingViews.swift */; };
 		B10000170000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000170000000000000001 /* Assets.xcassets */; };
+		B10000180000000000000001 /* BNSNCloudModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000180000000000000001 /* BNSNCloudModels.swift */; };
+		B10000190000000000000001 /* BNSNCloudService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000190000000000000001 /* BNSNCloudService.swift */; };
+		B10000200000000000000001 /* PCSNBroadcastsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000200000000000000001 /* PCSNBroadcastsView.swift */; };
 		B20000010000000000000001 /* PCSNReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* PCSNReplayTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -58,6 +61,9 @@
 		F10000150000000000000001 /* ZipPackager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipPackager.swift; sourceTree = "<group>"; };
 		F10000160000000000000001 /* PCSNBrandingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNBrandingViews.swift; sourceTree = "<group>"; };
 		F10000170000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F10000180000000000000001 /* BNSNCloudModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BNSNCloudModels.swift; sourceTree = "<group>"; };
+		F10000190000000000000001 /* BNSNCloudService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BNSNCloudService.swift; sourceTree = "<group>"; };
+		F10000200000000000000001 /* PCSNBroadcastsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNBroadcastsView.swift; sourceTree = "<group>"; };
 		F20000010000000000000001 /* PCSNReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNReplayTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -116,6 +122,7 @@
 			children = (
 				F10000020000000000000001 /* GameModels.swift */,
 				F10000030000000000000001 /* ReplayModels.swift */,
+				F10000180000000000000001 /* BNSNCloudModels.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -128,6 +135,7 @@
 				F10000060000000000000001 /* PCSNPrepFormatter.swift */,
 				F10000070000000000000001 /* VisionAnalyzerService.swift */,
 				F10000150000000000000001 /* ZipPackager.swift */,
+				F10000190000000000000001 /* BNSNCloudService.swift */,
 			);
 			path = Engine;
 			sourceTree = "<group>";
@@ -150,6 +158,7 @@
 				F10000130000000000000001 /* ReplayDetailView.swift */,
 				F10000140000000000000001 /* SettingsView.swift */,
 				F10000160000000000000001 /* PCSNBrandingViews.swift */,
+				F10000200000000000000001 /* PCSNBroadcastsView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -260,6 +269,9 @@
 				B10000140000000000000001 /* SettingsView.swift in Sources */,
 				B10000150000000000000001 /* ZipPackager.swift in Sources */,
 				B10000160000000000000001 /* PCSNBrandingViews.swift in Sources */,
+				B10000180000000000000001 /* BNSNCloudModels.swift in Sources */,
+				B10000190000000000000001 /* BNSNCloudService.swift in Sources */,
+				B10000200000000000000001 /* PCSNBroadcastsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

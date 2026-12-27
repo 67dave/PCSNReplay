@@ -48,6 +48,25 @@ final class AppStore: ObservableObject {
         didSet { UserDefaults.standard.set(maxZipPartMB, forKey: "pcsn_max_zip_mb") }
     }
 
+    // BNSN Cloud (bnsn.online) settings & live state
+    @Published var bnsnBaseURL: String {
+        didSet { UserDefaults.standard.set(bnsnBaseURL, forKey: "pcsn_bnsn_base_url") }
+    }
+    @Published var bnsnAPIKey: String {
+        didSet { UserDefaults.standard.set(bnsnAPIKey, forKey: "pcsn_bnsn_api_key") }
+    }
+    @Published var pcsnBroadcasts: [BNSNBroadcastSummary] = []
+    @Published var isLoadingBroadcasts: Bool = false
+    @Published var cloudError: String?
+
+    var hasBNSNConnection: Bool {
+        !bnsnAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var bnsnCloudService: BNSNCloudService {
+        BNSNCloudService(baseURL: bnsnBaseURL, apiKey: bnsnAPIKey)
+    }
+
     var maxZipPartBytes: UInt64 {
         maxZipPartMB <= 0 ? UInt64.max : UInt64(maxZipPartMB) * 1024 * 1024
     }
@@ -59,7 +78,7 @@ final class AppStore: ObservableObject {
         switch aiProvider {
         case .gemini: return geminiAPIKey
         case .claude: return claudeAPIKey
-        case .manualOnly: return ""
+        case .manualOnly, .bnsnServer: return ""
         }
     }
 
@@ -82,6 +101,8 @@ final class AppStore: ObservableObject {
         self.claudeAPIKey = UserDefaults.standard.string(forKey: "pcsn_claude_key") ?? ""
         self.autoRunAIOnImport = UserDefaults.standard.object(forKey: "pcsn_auto_ai") as? Bool ?? true
         self.maxZipPartMB = UserDefaults.standard.object(forKey: "pcsn_max_zip_mb") as? Int ?? 400
+        self.bnsnBaseURL = UserDefaults.standard.string(forKey: "pcsn_bnsn_base_url") ?? "https://bnsn.online"
+        self.bnsnAPIKey = UserDefaults.standard.string(forKey: "pcsn_bnsn_api_key") ?? ""
         load()
     }
 
@@ -335,7 +356,7 @@ final class AppStore: ObservableObject {
                 progressByClip[clipID] = nil
                 save()
 
-                if autoRunAIOnImport && aiProvider != .manualOnly && !activeAPIKey.isEmpty {
+                if autoRunAIOnImport && (aiProvider == .gemini || aiProvider == .claude) && !activeAPIKey.isEmpty {
                     await runAIAnalysis(clipID: clipID)
                 }
             }
@@ -625,6 +646,64 @@ final class AppStore: ObservableObject {
         let df = DateFormatter()
         df.dateFormat = "yyyyMMdd_HHmm"
         return df.string(from: Date())
+    }
+
+    // MARK: - BNSN Cloud (bnsn.online Website v0.216)
+
+    func refreshPCSNBroadcasts() async {
+        guard hasBNSNConnection else {
+            pcsnBroadcasts = []
+            cloudError = nil
+            return
+        }
+        isLoadingBroadcasts = true
+        cloudError = nil
+        do {
+            pcsnBroadcasts = try await bnsnCloudService.fetchBroadcasts(network: "PCSN")
+        } catch {
+            cloudError = error.localizedDescription
+        }
+        isLoadingBroadcasts = false
+    }
+
+    func fetchBroadcastDetail(id: Int) async throws -> BNSNBroadcastDetail {
+        try await bnsnCloudService.fetchBroadcastDetail(id: id)
+    }
+
+    func downloadCloudFile(_ file: BNSNCloudFile) async throws -> URL {
+        let cacheDir = rootDirectory.appendingPathComponent("bnsn_cache", isDirectory: true)
+        return try await bnsnCloudService.downloadFile(file, toCacheDir: cacheDir)
+    }
+
+    /// Uploads a clip's on-device scan bundle (`draft-log.md`, `sounds.csv`, contact sheets) to a PCSN Broadcast on `bnsn.online`.
+    func uploadClipScanToBroadcast(clipID: UUID, broadcastID: Int) async throws {
+        guard let clip = clips.first(where: { $0.id == clipID }),
+              let game = game(for: clip.gameID) else {
+            throw BNSNCloudService.CloudError.invalidPayload("Clip or game not found")
+        }
+
+        let artDir = artifactsURL(for: clip)
+        var uploadFiles: [(name: String, data: Data, mimeType: String)] = []
+
+        // Required by Website scan endpoint: draft-log.md
+        let reportMD = PCSNPrepFormatter.markdownReport(game: game, clip: clip)
+        if let mdData = reportMD.data(using: .utf8) {
+            uploadFiles.append(("draft-log.md", mdData, "text/markdown"))
+        }
+
+        if let items = try? FileManager.default.contentsOfDirectory(at: artDir, includingPropertiesForKeys: nil) {
+            for file in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let ext = file.pathExtension.lowercased()
+                guard ["jpg", "jpeg", "png", "csv", "json"].contains(ext) else { continue }
+                guard let data = try? Data(contentsOf: file) else { continue }
+                let mime = (ext == "jpg" || ext == "jpeg") ? "image/jpeg" : (ext == "png" ? "image/png" : "text/plain")
+                uploadFiles.append((file.lastPathComponent, data, mime))
+                if uploadFiles.count >= 28 { break } // Stay safely under Website's 30-file scan cap
+            }
+        }
+
+        let note = "iPhone PCSN Studio scan: \(game.title) — \(clip.label)"
+        try await bnsnCloudService.uploadScan(broadcastID: broadcastID, note: note, files: uploadFiles)
     }
 
     // MARK: - Sample Game Helper

@@ -6,10 +6,20 @@ struct PCSNReplayApp: App {
 
     var body: some Scene {
         WindowGroup {
-            GamesListView()
-                .environmentObject(store)
-                .preferredColorScheme(.dark)
-                .tint(PCSNTheme.lime)
+            TabView {
+                GamesListView()
+                    .tabItem {
+                        Label("Games", systemImage: "sportscourt.fill")
+                    }
+
+                PCSNBroadcastsView()
+                    .tabItem {
+                        Label("PCSN Cloud", systemImage: "icloud.and.arrow.down.fill")
+                    }
+            }
+            .environmentObject(store)
+            .preferredColorScheme(.dark)
+            .tint(PCSNTheme.lime)
         }
     }
 }

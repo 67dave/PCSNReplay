@@ -80,7 +80,7 @@ final class AppStore: ObservableObject {
         switch aiProvider {
         case .gemini: return geminiAPIKey
         case .claude: return claudeAPIKey
-        case .manualOnly, .bnsnServer: return ""
+        case .onDeviceHUD, .manualOnly, .bnsnServer: return ""
         }
     }
 
@@ -97,7 +97,7 @@ final class AppStore: ObservableObject {
 
     init() {
         let savedProvider = UserDefaults.standard.string(forKey: "pcsn_ai_provider")
-            .flatMap(AIProvider.init(rawValue:)) ?? .gemini
+            .flatMap(AIProvider.init(rawValue:)) ?? .onDeviceHUD
         self.aiProvider = savedProvider
         self.geminiAPIKey = UserDefaults.standard.string(forKey: "pcsn_gemini_key") ?? ""
         self.claudeAPIKey = UserDefaults.standard.string(forKey: "pcsn_claude_key") ?? ""
@@ -362,19 +362,67 @@ final class AppStore: ObservableObject {
         let outURL = artifactsURL(for: clips[idx])
 
         do {
-            let artifacts = try await processor.processReplay(videoURL: vidURL, outputDir: outURL) { status in
+            var artifacts = try await processor.processReplay(videoURL: vidURL, outputDir: outURL) { status in
                 Task { @MainActor [weak self] in
                     self?.progressByClip[clipID] = status
                 }
             }
-            if let freshIdx = clips.firstIndex(where: { $0.id == clipID }) {
-                clips[freshIdx].artifacts = artifacts
-                clips[freshIdx].state = .videoReady
-                progressByClip[clipID] = nil
-                save()
 
-                if autoRunAIOnImport && (aiProvider == .gemini || aiProvider == .claude) && !activeAPIKey.isEmpty {
-                    await runAIAnalysis(clipID: clipID)
+            // Run native Swift port of croquet_scan.py (Apple Vision OCR + HUD reader — zero AI!)
+            if let freshIdx = clips.firstIndex(where: { $0.id == clipID }),
+               let parentGame = game(for: clips[freshIdx].gameID) {
+                let mapURLs = artifacts.mapImageNames.map { outURL.appendingPathComponent($0) }
+                let hudScan = await OnDeviceHUDAnalyzer.analyze(
+                    videoURL: vidURL,
+                    duration: artifacts.durationSeconds,
+                    sounds: artifacts.sounds,
+                    mapImageURLs: mapURLs,
+                    game: parentGame
+                ) { status in
+                    Task { @MainActor [weak self] in
+                        self?.progressByClip[clipID] = status
+                    }
+                }
+
+                // For muted recordings (0 audio sounds), generate closeups from visual HUD moments
+                if artifacts.closeupImageNames.isEmpty && !hudScan.visualMomentTimes.isEmpty {
+                    progressByClip[clipID] = "Building visual close-ups (muted clip)…"
+                    if let visualSheets = try? await processor.buildVisualCloseupSheets(
+                        videoURL: vidURL,
+                        moments: hudScan.visualMomentTimes,
+                        duration: artifacts.durationSeconds,
+                        outputDir: outURL
+                    ) {
+                        artifacts.closeupImageNames = visualSheets
+                    }
+                }
+
+                clips[freshIdx].artifacts = artifacts
+
+                if aiProvider == .onDeviceHUD || aiProvider == .bnsnServer {
+                    let result = OnDeviceHUDAnalyzer.buildAnalysisResult(
+                        from: hudScan,
+                        game: parentGame,
+                        artifacts: artifacts
+                    )
+                    clips[freshIdx].analysis = result
+                    clips[freshIdx].state = .complete
+                    progressByClip[clipID] = nil
+
+                    if let gIdx = games.firstIndex(where: { $0.id == parentGame.id }) {
+                        var updatedGame = applyDetectedGameInfo(from: result, to: games[gIdx])
+                        updatedGame = PoisonCroquetRules.apply(shots: result.shots, to: updatedGame)
+                        games[gIdx] = updatedGame
+                    }
+                    save()
+                } else {
+                    clips[freshIdx].state = .videoReady
+                    progressByClip[clipID] = nil
+                    save()
+
+                    if autoRunAIOnImport && (aiProvider == .gemini || aiProvider == .claude) && !activeAPIKey.isEmpty {
+                        await runAIAnalysis(clipID: clipID)
+                    }
                 }
             }
         } catch {
@@ -390,6 +438,12 @@ final class AppStore: ObservableObject {
     func runAIAnalysis(clipID: UUID) async {
         guard let idx = clips.firstIndex(where: { $0.id == clipID }),
               let game = game(for: clips[idx].gameID) else { return }
+
+        // If set to On-Device Scanner (Zero AI), re-run the native croquet_scan HUD analyzer instead of calling Gemini/Claude
+        if aiProvider == .onDeviceHUD || aiProvider == .bnsnServer {
+            await processClipOnDevice(clipID: clipID)
+            return
+        }
 
         clips[idx].state = .analyzingAI
         clips[idx].errorMessage = nil

@@ -126,6 +126,25 @@ actor OnDeviceVideoProcessor {
         )
     }
 
+    // MARK: - On-Demand Closeups for Muted Visual Moments
+
+    func buildVisualCloseupSheets(
+        videoURL: URL,
+        moments: [Double],
+        duration: Double,
+        outputDir: URL
+    ) async throws -> [String] {
+        guard !moments.isEmpty else { return [] }
+        let asset = AVURLAsset(url: videoURL)
+        return try await buildCloseupSheets(
+            asset: asset,
+            moments: Array(moments.prefix(24)),
+            duration: duration,
+            mapWindows: [],
+            outputDir: outputDir
+        )
+    }
+
     // MARK: - On-Demand 20 fps Zoom Strip (--at equivalent)
 
     func generateZoomStrip(

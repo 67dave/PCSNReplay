@@ -180,4 +180,13 @@ final class PCSNReplayTests: XCTestCase {
         XCTAssertEqual(h1, h2)
         XCTAssertNotEqual(h1, h3)
     }
+
+    func testOnDeviceHUDTextParsers() {
+        let (wk, ft) = OnDeviceHUDAnalyzer.parseWicketAndDist("WICKET 9 • 14 FT • 1 SHOT")
+        XCTAssertEqual(wk, 9)
+        XCTAssertEqual(ft, 14)
+        XCTAssertEqual(OnDeviceHUDAnalyzer.parseShotsLeft("2 SHOTS"), 2)
+        XCTAssertEqual(OnDeviceHUDAnalyzer.extractCallout("NICE! WICKET CLEARED"), "WICKET CLEARED")
+        XCTAssertEqual(OnDeviceHUDAnalyzer.extractCallout("YELLOW CONTACT +2"), "YELLOW CONTACT")
+    }
 }

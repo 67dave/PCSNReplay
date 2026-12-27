@@ -2,10 +2,11 @@ import Foundation
 import UIKit
 
 enum AIProvider: String, Codable, CaseIterable, Identifiable {
+    case onDeviceHUD = "On-Device Scanner (Zero AI)"
     case bnsnServer = "BNSN Server (Coming Soon)"
     case gemini = "Gemini (Google)"
     case claude = "Claude (Anthropic)"
-    case manualOnly = "On-Device Only (Export to Chat)"
+    case manualOnly = "Manual Packet Only"
 
     var id: String { rawValue }
 }
@@ -41,7 +42,7 @@ struct VisionAnalyzerService {
         provider: AIProvider,
         apiKey: String
     ) async throws -> ReplayAnalysisResult {
-        guard provider != .manualOnly && provider != .bnsnServer else {
+        guard provider == .gemini || provider == .claude else {
             throw AnalyzerError.missingAPIKey(provider)
         }
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -77,7 +78,7 @@ struct VisionAnalyzerService {
             rawText = try await callGemini(apiKey: trimmedKey, prompt: prompt, images: jpegAttachments)
         case .claude:
             rawText = try await callClaude(apiKey: trimmedKey, prompt: prompt, images: jpegAttachments)
-        case .manualOnly, .bnsnServer:
+        case .manualOnly, .bnsnServer, .onDeviceHUD:
             throw AnalyzerError.missingAPIKey(provider)
         }
 

@@ -27,6 +27,7 @@
 		B10000180000000000000001 /* BNSNCloudModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000180000000000000001 /* BNSNCloudModels.swift */; };
 		B10000190000000000000001 /* BNSNCloudService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000190000000000000001 /* BNSNCloudService.swift */; };
 		B10000200000000000000001 /* PCSNBroadcastsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000200000000000000001 /* PCSNBroadcastsView.swift */; };
+		B10000210000000000000001 /* OnDeviceHUDAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000210000000000000001 /* OnDeviceHUDAnalyzer.swift */; };
 		B20000010000000000000001 /* PCSNReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* PCSNReplayTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -64,6 +65,7 @@
 		F10000180000000000000001 /* BNSNCloudModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BNSNCloudModels.swift; sourceTree = "<group>"; };
 		F10000190000000000000001 /* BNSNCloudService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BNSNCloudService.swift; sourceTree = "<group>"; };
 		F10000200000000000000001 /* PCSNBroadcastsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNBroadcastsView.swift; sourceTree = "<group>"; };
+		F10000210000000000000001 /* OnDeviceHUDAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceHUDAnalyzer.swift; sourceTree = "<group>"; };
 		F20000010000000000000001 /* PCSNReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNReplayTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -136,6 +138,7 @@
 				F10000070000000000000001 /* VisionAnalyzerService.swift */,
 				F10000150000000000000001 /* ZipPackager.swift */,
 				F10000190000000000000001 /* BNSNCloudService.swift */,
+				F10000210000000000000001 /* OnDeviceHUDAnalyzer.swift */,
 			);
 			path = Engine;
 			sourceTree = "<group>";
@@ -272,6 +275,7 @@
 				B10000180000000000000001 /* BNSNCloudModels.swift in Sources */,
 				B10000190000000000000001 /* BNSNCloudService.swift in Sources */,
 				B10000200000000000000001 /* PCSNBroadcastsView.swift in Sources */,
+				B10000210000000000000001 /* OnDeviceHUDAnalyzer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

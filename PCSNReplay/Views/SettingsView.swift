@@ -53,7 +53,11 @@ struct SettingsView: View {
                         }
                     }
 
-                    if store.aiProvider == .gemini {
+                    if store.aiProvider == .onDeviceHUD {
+                        Text("Uses the native Swift port of croquet_scan.py (Apple Vision OCR + 195 Hz chime detector + starburst/turn HUD reader). Zero AI API calls, works offline, and handles muted clips.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if store.aiProvider == .gemini {
                         SecureField("Gemini API Key", text: $store.geminiAPIKey)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

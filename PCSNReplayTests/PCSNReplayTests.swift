@@ -158,4 +158,26 @@ final class PCSNReplayTests: XCTestCase {
         XCTAssertEqual(parsed.highlights.first?.timestamp ?? 0, 64.5, accuracy: 0.01)
         XCTAssertEqual(parsed.broadcastPrep?.editBeats.first?.sourceTimestamp, "64.5")
     }
+
+    func testSHA256DuplicateFileFingerprint() throws {
+        let tmp = FileManager.default.temporaryDirectory
+        let f1 = tmp.appendingPathComponent("dup_a_\(UUID().uuidString).bin")
+        let f2 = tmp.appendingPathComponent("dup_b_\(UUID().uuidString).bin")
+        let f3 = tmp.appendingPathComponent("dup_c_\(UUID().uuidString).bin")
+        defer {
+            try? FileManager.default.removeItem(at: f1)
+            try? FileManager.default.removeItem(at: f2)
+            try? FileManager.default.removeItem(at: f3)
+        }
+        try Data("same video bytes".utf8).write(to: f1)
+        try Data("same video bytes".utf8).write(to: f2)
+        try Data("different video bytes".utf8).write(to: f3)
+
+        let h1 = AppStore.sha256Hex(of: f1)
+        let h2 = AppStore.sha256Hex(of: f2)
+        let h3 = AppStore.sha256Hex(of: f3)
+        XCTAssertNotNil(h1)
+        XCTAssertEqual(h1, h2)
+        XCTAssertNotEqual(h1, h3)
+    }
 }

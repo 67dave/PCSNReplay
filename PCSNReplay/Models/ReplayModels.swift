@@ -153,6 +153,8 @@ struct ReplayClip: Codable, Identifiable, Hashable {
     var originalFilename: String
     var localVideoRelativePath: String
     var artifactsFolderRelativePath: String
+    var contentHash: String?
+    var photoAssetIdentifier: String?
     var importedAt: Date = Date()
     var state: ReplayProcessingState = .imported
     var errorMessage: String?

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PhotosUI
 import SwiftUI
@@ -200,12 +201,44 @@ final class AppStore: ObservableObject {
         rootDirectory.appendingPathComponent(clip.artifactsFolderRelativePath, isDirectory: true)
     }
 
-    // MARK: - Import & On-Device Processing
+    // MARK: - Import & On-Device Processing (With Duplicate Detection)
 
-    func importVideos(from items: [PhotosPickerItem], into gameID: UUID) async {
+    struct ImportSummary {
+        var addedCount: Int = 0
+        var skippedDuplicateLabels: [String] = []
+    }
+
+    @discardableResult
+    func importVideos(from items: [PhotosPickerItem], into gameID: UUID) async -> ImportSummary {
+        var summary = ImportSummary()
+
+        // Ensure any older clips in this game have a contentHash so duplicates are caught even against pre-existing clips
+        await backfillHashesIfNeeded(for: gameID)
+
         for (offset, item) in items.enumerated() {
             do {
+                // Fast check 1: Photos asset identifier match within this game
+                if let assetID = item.itemIdentifier,
+                   let existing = clips.first(where: { $0.gameID == gameID && $0.photoAssetIdentifier == assetID }) {
+                    summary.skippedDuplicateLabels.append(existing.label)
+                    continue
+                }
+
                 guard let movie = try await item.loadTransferable(type: ImportedMovieFile.self) else { continue }
+
+                // Fast check 2: Streaming SHA-256 content hash match within this game
+                let fileURL = movie.url
+                let hash = await Task.detached(priority: .userInitiated) {
+                    Self.sha256Hex(of: fileURL)
+                }.value
+
+                if let hash,
+                   let existing = clips.first(where: { $0.gameID == gameID && $0.contentHash == hash }) {
+                    try? FileManager.default.removeItem(at: fileURL)
+                    summary.skippedDuplicateLabels.append(existing.label)
+                    continue
+                }
+
                 let clipID = UUID()
                 let ext = movie.url.pathExtension.isEmpty ? "mp4" : movie.url.pathExtension
                 let videosDir = rootDirectory.appendingPathComponent("videos", isDirectory: true)
@@ -226,6 +259,8 @@ final class AppStore: ObservableObject {
                     originalFilename: "Recording_\(existingCount + 1 + offset).\(ext)",
                     localVideoRelativePath: relVideo,
                     artifactsFolderRelativePath: "artifacts/\(clipID.uuidString)",
+                    contentHash: hash,
+                    photoAssetIdentifier: item.itemIdentifier,
                     state: .imported
                 )
 
@@ -234,6 +269,7 @@ final class AppStore: ObservableObject {
                     games[gIdx].replayIDs.append(clipID)
                     games[gIdx].updatedAt = Date()
                 }
+                summary.addedCount += 1
                 save()
 
                 await processClipOnDevice(clipID: clipID)
@@ -242,6 +278,39 @@ final class AppStore: ObservableObject {
                 print("Import error: \(error.localizedDescription)")
             }
         }
+        return summary
+    }
+
+    private func backfillHashesIfNeeded(for gameID: UUID) async {
+        let missing = clips.filter { $0.gameID == gameID && $0.contentHash == nil }
+        guard !missing.isEmpty else { return }
+        var updatedAny = false
+        for clip in missing {
+            let url = videoURL(for: clip)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            let hash = await Task.detached(priority: .utility) {
+                Self.sha256Hex(of: url)
+            }.value
+            if let hash, let idx = clips.firstIndex(where: { $0.id == clip.id }) {
+                clips[idx].contentHash = hash
+                updatedAny = true
+            }
+        }
+        if updatedAny { save() }
+    }
+
+    /// Streams a file in 1 MB chunks to compute a SHA-256 hex digest with minimal memory overhead.
+    nonisolated static func sha256Hex(of url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        let chunkSize = 1_048_576
+        while true {
+            guard let data = try? handle.read(upToCount: chunkSize), !data.isEmpty else { break }
+            hasher.update(data: data)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     func processClipOnDevice(clipID: UUID) async {

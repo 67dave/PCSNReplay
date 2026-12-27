@@ -82,7 +82,14 @@ struct GameDetailView: View {
             selectedVideoItems = []
             isImporting = true
             Task {
-                await store.importVideos(from: itemsToImport, into: gameID)
+                exportError = nil
+                let result = await store.importVideos(from: itemsToImport, into: gameID)
+                if !result.skippedDuplicateLabels.isEmpty {
+                    let uniqueLabels = Array(NSOrderedSet(array: result.skippedDuplicateLabels)) as? [String] ?? result.skippedDuplicateLabels
+                    let count = result.skippedDuplicateLabels.count
+                    let noun = count == 1 ? "duplicate recording" : "duplicate recordings"
+                    exportError = "Skipped \(count) \(noun) — already in this game as \(uniqueLabels.joined(separator: ", "))."
+                }
                 isImporting = false
             }
         }

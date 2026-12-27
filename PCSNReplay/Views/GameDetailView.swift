@@ -8,7 +8,7 @@ struct GameDetailView: View {
     @State private var selectedVideoItems: [PhotosPickerItem] = []
     @State private var isImporting = false
     @State private var isExportingZip = false
-    @State private var exportedZipURL: URL?
+    @State private var exportedZipURLs: [URL] = []
     @State private var exportError: String?
     @State private var showingEditGame = false
     @State private var statusToast: String?
@@ -87,11 +87,11 @@ struct GameDetailView: View {
             }
         }
         .sheet(isPresented: Binding(
-            get: { exportedZipURL != nil },
-            set: { if !$0 { exportedZipURL = nil } }
+            get: { !exportedZipURLs.isEmpty },
+            set: { if !$0 { exportedZipURLs = [] } }
         )) {
-            if let url = exportedZipURL {
-                ActivityShareSheet(items: [url])
+            if !exportedZipURLs.isEmpty {
+                ActivityShareSheet(items: exportedZipURLs)
             }
         }
     }
@@ -278,8 +278,8 @@ struct GameDetailView: View {
         isExportingZip = true
         Task {
             do {
-                let url = try await store.exportGameZip(gameID: gameID, includeArtifacts: includeArtifacts)
-                exportedZipURL = url
+                let urls = try await store.exportGameZip(gameID: gameID, includeArtifacts: includeArtifacts)
+                exportedZipURLs = urls
             } catch {
                 exportError = error.localizedDescription
             }

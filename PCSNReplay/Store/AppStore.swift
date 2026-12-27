@@ -442,10 +442,11 @@ final class AppStore: ObservableObject {
         try? FileManager.default.removeItem(at: artifactsURL(for: clip))
     }
 
-    // MARK: - On-Device ZIP Export
+    // MARK: - On-Device ZIP Export (Auto-Splits > 400 MB)
 
-    /// Packages all screen recordings (and optionally contact sheets + reports) for a single game into a `.zip` file.
-    func exportGameZip(gameID: UUID, includeArtifacts: Bool = true) async throws -> URL {
+    /// Packages all screen recordings (and optionally contact sheets + reports) for a single game.
+    /// Automatically splits into multiple standalone `.zip` files if total size exceeds 400 MB.
+    func exportGameZip(gameID: UUID, includeArtifacts: Bool = true) async throws -> [URL] {
         guard let game = game(for: gameID) else {
             throw ZipPackager.ZipError.emptyArchive
         }
@@ -455,16 +456,21 @@ final class AppStore: ObservableObject {
 
         let timestamp = Self.exportDateStamp()
         let suffix = includeArtifacts ? "Bundle" : "Recordings"
-        let zipName = "PCSN_\(folderName)_\(suffix)_\(timestamp).zip"
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(zipName)
+        let baseName = "PCSN_\(folderName)_\(suffix)_\(timestamp)"
+        let tempDir = FileManager.default.temporaryDirectory
 
         return try await Task.detached(priority: .userInitiated) {
-            try ZipPackager.createZip(entries: entries, at: dest)
+            try ZipPackager.createSplitZips(
+                entries: entries,
+                directory: tempDir,
+                baseName: baseName,
+                maxPartBytes: ZipPackager.defaultMaxPartBytes
+            )
         }.value
     }
 
-    /// Packages ALL screen recordings across ALL games into one organized `.zip` archive.
-    func exportAllRecordingsZip(includeArtifacts: Bool = false) async throws -> URL {
+    /// Packages ALL screen recordings across ALL games into one or more `.zip` archives (split at 400 MB).
+    func exportAllRecordingsZip(includeArtifacts: Bool = false) async throws -> [URL] {
         var entries: [ZipPackager.Entry] = []
         for game in games {
             let gameClips = Array(clips(for: game.id).reversed())
@@ -475,10 +481,16 @@ final class AppStore: ObservableObject {
 
         let timestamp = Self.exportDateStamp()
         let suffix = includeArtifacts ? "All_Games_Full" : "All_Recordings"
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("PCSN_\(suffix)_\(timestamp).zip")
+        let baseName = "PCSN_\(suffix)_\(timestamp)"
+        let tempDir = FileManager.default.temporaryDirectory
 
         return try await Task.detached(priority: .userInitiated) {
-            try ZipPackager.createZip(entries: entries, at: dest)
+            try ZipPackager.createSplitZips(
+                entries: entries,
+                directory: tempDir,
+                baseName: baseName,
+                maxPartBytes: ZipPackager.defaultMaxPartBytes
+            )
         }.value
     }
 

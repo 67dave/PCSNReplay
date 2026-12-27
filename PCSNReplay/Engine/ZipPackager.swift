@@ -49,6 +49,72 @@ enum ZipPackager {
         let dosDate: UInt16
     }
 
+    /// Default maximum size per ZIP part: 400 MB (safely under 500 MB upload limits).
+    static let defaultMaxPartBytes: UInt64 = 400 * 1024 * 1024
+
+    /// Creates one `.zip` file if total size <= `maxPartBytes`, or multiple standalone
+    /// `*_part1ofN.zip`, `*_part2ofN.zip`, ... archives if total size exceeds `maxPartBytes`.
+    static func createSplitZips(
+        entries: [Entry],
+        directory: URL,
+        baseName: String,
+        maxPartBytes: UInt64 = defaultMaxPartBytes
+    ) throws -> [URL] {
+        guard !entries.isEmpty else { throw ZipError.emptyArchive }
+
+        // Group entries into bins each <= maxPartBytes (accounting for ~256 bytes ZIP header overhead per entry)
+        var buckets: [[Entry]] = []
+        var currentBucket: [Entry] = []
+        var currentBytes: UInt64 = 22 // EOCD record
+
+        for entry in entries {
+            let entrySize = try estimatedEntryBytes(for: entry)
+            let overhead: UInt64 = 128 + UInt64(entry.archivePath.utf8.count * 2)
+            let needed = entrySize + overhead
+
+            if !currentBucket.isEmpty && (currentBytes + needed) > maxPartBytes {
+                buckets.append(currentBucket)
+                currentBucket = [entry]
+                currentBytes = 22 + needed
+            } else {
+                currentBucket.append(entry)
+                currentBytes += needed
+            }
+        }
+        if !currentBucket.isEmpty {
+            buckets.append(currentBucket)
+        }
+
+        if buckets.count == 1 {
+            let dest = directory.appendingPathComponent("\(baseName).zip")
+            let url = try createZip(entries: buckets[0], at: dest)
+            return [url]
+        }
+
+        let totalParts = buckets.count
+        var urls: [URL] = []
+        urls.reserveCapacity(totalParts)
+        for (idx, bucket) in buckets.enumerated() {
+            let partName = "\(baseName)_part\(idx + 1)of\(totalParts).zip"
+            let dest = directory.appendingPathComponent(partName)
+            let url = try createZip(entries: bucket, at: dest)
+            urls.append(url)
+        }
+        return urls
+    }
+
+    private static func estimatedEntryBytes(for entry: Entry) throws -> UInt64 {
+        if let data = entry.data {
+            return UInt64(data.count)
+        }
+        guard let url = entry.fileURL,
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber else {
+            throw ZipError.unreadableEntry(entry.archivePath)
+        }
+        return size.uint64Value
+    }
+
     /// Creates a standard `.zip` file at `destinationURL` containing all provided `entries`.
     static func createZip(entries: [Entry], at destinationURL: URL) throws -> URL {
         guard !entries.isEmpty else { throw ZipError.emptyArchive }

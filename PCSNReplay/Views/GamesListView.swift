@@ -5,7 +5,7 @@ struct GamesListView: View {
     @State private var navPath = NavigationPath()
     @State private var showingNewGame = false
     @State private var showingSettings = false
-    @State private var exportedZipURL: URL?
+    @State private var exportedZipURLs: [URL] = []
     @State private var isExportingZip = false
     @State private var exportError: String?
 
@@ -162,11 +162,11 @@ struct GamesListView: View {
                 SettingsView()
             }
             .sheet(isPresented: Binding(
-                get: { exportedZipURL != nil },
-                set: { if !$0 { exportedZipURL = nil } }
+                get: { !exportedZipURLs.isEmpty },
+                set: { if !$0 { exportedZipURLs = [] } }
             )) {
-                if let url = exportedZipURL {
-                    ActivityShareSheet(items: [url])
+                if !exportedZipURLs.isEmpty {
+                    ActivityShareSheet(items: exportedZipURLs)
                 }
             }
         }
@@ -177,8 +177,8 @@ struct GamesListView: View {
         isExportingZip = true
         Task {
             do {
-                let url = try await store.exportAllRecordingsZip(includeArtifacts: includeArtifacts)
-                exportedZipURL = url
+                let urls = try await store.exportAllRecordingsZip(includeArtifacts: includeArtifacts)
+                exportedZipURLs = urls
             } catch {
                 exportError = error.localizedDescription
             }

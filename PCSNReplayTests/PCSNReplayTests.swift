@@ -98,6 +98,26 @@ final class PCSNReplayTests: XCTestCase {
         XCTAssertGreaterThan(bytes.count, 100)
     }
 
+    func testZipPackagerSplitsOverLimit() throws {
+        let tmp = FileManager.default.temporaryDirectory
+        let base = "pcsn_split_test_\(UUID().uuidString)"
+        let entries = [
+            ZipPackager.Entry(archivePath: "Match/01.bin", data: Data(repeating: 0x11, count: 600)),
+            ZipPackager.Entry(archivePath: "Match/02.bin", data: Data(repeating: 0x22, count: 600)),
+            ZipPackager.Entry(archivePath: "Match/03.bin", data: Data(repeating: 0x33, count: 600))
+        ]
+        let urls = try ZipPackager.createSplitZips(entries: entries, directory: tmp, baseName: base, maxPartBytes: 1000)
+        defer { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        XCTAssertEqual(urls.count, 3)
+        XCTAssertTrue(urls[0].lastPathComponent.hasSuffix("_part1of3.zip"))
+        XCTAssertTrue(urls[2].lastPathComponent.hasSuffix("_part3of3.zip"))
+        for url in urls {
+            let bytes = try Data(contentsOf: url)
+            XCTAssertEqual(Array(bytes.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
+        }
+    }
+
     func testResilientVisionJSONParsingWithMessyLLMTypes() throws {
         let messy = """
         Here is your analysis:

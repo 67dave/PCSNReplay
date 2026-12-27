@@ -202,4 +202,14 @@ final class PCSNReplayTests: XCTestCase {
         XCTAssertEqual(validated[2].confidence, .sure)
         XCTAssertEqual(validated[1].shotsLeftAfter, 1)
     }
+
+    func testLegacyProcessedMediaArtifactsDecodesWithoutMapWindows() throws {
+        let legacyJSON = """
+        {"durationSeconds": 40.2, "width": 1284, "height": 2778, "overviewImageName": "overview.jpg", "closeupImageNames": [], "mapImageNames": [], "mapTimestamps": [], "zoomImageNames": [], "sounds": [], "processingSeconds": 3.2}
+        """
+        let decoded = try JSONDecoder().decode(ProcessedMediaArtifacts.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.durationSeconds, 40.2, accuracy: 0.01)
+        XCTAssertTrue(decoded.mapWindowStarts.isEmpty)
+        XCTAssertTrue(decoded.mapWindowEnds.isEmpty)
+    }
 }

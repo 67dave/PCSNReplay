@@ -95,6 +95,12 @@ final class AppStore: ObservableObject {
         rootDirectory.appendingPathComponent("store.json")
     }
 
+    private var backupStoreURL: URL {
+        rootDirectory.appendingPathComponent("store.backup.json")
+    }
+
+    private var storeDecodeFailed = false
+
     init() {
         let savedProvider = UserDefaults.standard.string(forKey: "pcsn_ai_provider")
             .flatMap(AIProvider.init(rawValue:)) ?? .onDeviceHUD
@@ -117,32 +123,54 @@ final class AppStore: ObservableObject {
 
     func loadAsync() async {
         let url = storeURL
-        let snap: StoreSnapshot? = await Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(StoreSnapshot.self, from: data)
+        let backupURL = backupStoreURL
+        let result: (StoreSnapshot?, Bool) = await Task.detached(priority: .userInitiated) {
+            if let data = try? Data(contentsOf: url), !data.isEmpty {
+                if let decoded = try? JSONDecoder().decode(StoreSnapshot.self, from: data) {
+                    return (decoded, false)
+                }
+                if let bData = try? Data(contentsOf: backupURL),
+                   let decoded = try? JSONDecoder().decode(StoreSnapshot.self, from: bData) {
+                    return (decoded, false)
+                }
+                return (nil, true)
+            }
+            return (nil, false)
         }.value
-        if let snap {
+        if let snap = result.0 {
             self.games = snap.games
             self.clips = snap.clips
+            self.storeDecodeFailed = false
+        } else {
+            self.storeDecodeFailed = result.1
         }
         self.isLoaded = true
     }
 
     func load() {
-        guard let data = try? Data(contentsOf: storeURL),
-              let snap = try? JSONDecoder().decode(StoreSnapshot.self, from: data) else {
-            isLoaded = true
-            return
+        if let data = try? Data(contentsOf: storeURL), !data.isEmpty {
+            if let snap = try? JSONDecoder().decode(StoreSnapshot.self, from: data) {
+                self.games = snap.games
+                self.clips = snap.clips
+                self.storeDecodeFailed = false
+            } else {
+                self.storeDecodeFailed = true
+            }
         }
-        self.games = snap.games
-        self.clips = snap.clips
-        self.isLoaded = true
+        isLoaded = true
     }
 
     func save() {
+        // Never overwrite a non-empty store.json if it failed to decode on startup
+        if storeDecodeFailed && games.isEmpty && clips.isEmpty { return }
         let snap = StoreSnapshot(games: games, clips: clips)
         if let data = try? JSONEncoder().encode(snap) {
+            if FileManager.default.fileExists(atPath: storeURL.path) {
+                try? FileManager.default.removeItem(at: backupStoreURL)
+                try? FileManager.default.copyItem(at: storeURL, to: backupStoreURL)
+            }
             try? data.write(to: storeURL, options: .atomic)
+            storeDecodeFailed = false
         }
     }
 

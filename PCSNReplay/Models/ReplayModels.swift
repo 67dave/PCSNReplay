@@ -106,6 +106,56 @@ struct ProcessedMediaArtifacts: Codable, Hashable {
     var usableStart: Double?
     var usableEnd: Double?
     var processingSeconds: Double = 0
+
+    init(
+        durationSeconds: Double,
+        width: Int,
+        height: Int,
+        overviewImageName: String? = nil,
+        closeupImageNames: [String] = [],
+        mapImageNames: [String] = [],
+        mapTimestamps: [Double] = [],
+        mapWindowStarts: [Double] = [],
+        mapWindowEnds: [Double] = [],
+        zoomImageNames: [String] = [],
+        sounds: [SoundEvent] = [],
+        usableStart: Double? = nil,
+        usableEnd: Double? = nil,
+        processingSeconds: Double = 0
+    ) {
+        self.durationSeconds = durationSeconds
+        self.width = width
+        self.height = height
+        self.overviewImageName = overviewImageName
+        self.closeupImageNames = closeupImageNames
+        self.mapImageNames = mapImageNames
+        self.mapTimestamps = mapTimestamps
+        self.mapWindowStarts = mapWindowStarts
+        self.mapWindowEnds = mapWindowEnds
+        self.zoomImageNames = zoomImageNames
+        self.sounds = sounds
+        self.usableStart = usableStart
+        self.usableEnd = usableEnd
+        self.processingSeconds = processingSeconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        durationSeconds = try c.decodeIfPresent(Double.self, forKey: .durationSeconds) ?? 0
+        width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+        overviewImageName = try c.decodeIfPresent(String.self, forKey: .overviewImageName)
+        closeupImageNames = try c.decodeIfPresent([String].self, forKey: .closeupImageNames) ?? []
+        mapImageNames = try c.decodeIfPresent([String].self, forKey: .mapImageNames) ?? []
+        mapTimestamps = try c.decodeIfPresent([Double].self, forKey: .mapTimestamps) ?? []
+        mapWindowStarts = try c.decodeIfPresent([Double].self, forKey: .mapWindowStarts) ?? []
+        mapWindowEnds = try c.decodeIfPresent([Double].self, forKey: .mapWindowEnds) ?? []
+        zoomImageNames = try c.decodeIfPresent([String].self, forKey: .zoomImageNames) ?? []
+        sounds = try c.decodeIfPresent([SoundEvent].self, forKey: .sounds) ?? []
+        usableStart = try c.decodeIfPresent(Double.self, forKey: .usableStart)
+        usableEnd = try c.decodeIfPresent(Double.self, forKey: .usableEnd)
+        processingSeconds = try c.decodeIfPresent(Double.self, forKey: .processingSeconds) ?? 0
+    }
 }
 
 struct DetectedPlayerInfo: Codable, Hashable {

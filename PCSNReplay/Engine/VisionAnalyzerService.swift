@@ -249,7 +249,8 @@ struct VisionAnalyzerService {
             "contents": [["parts": parts]],
             "generationConfig": [
                 "responseMimeType": "application/json",
-                "temperature": 0.2
+                "temperature": 0.2,
+                "maxOutputTokens": 8192
             ]
         ]
 
@@ -331,213 +332,160 @@ struct VisionAnalyzerService {
         return text
     }
 
-    // MARK: - JSON Parsing
+    // MARK: - Resilient JSON Parsing
 
-    private struct RawDetectedPlayerDTO: Decodable {
-        var playerName: String
-        var ballColor: String
-        var teamName: String?
-        var nextWicket: Int?
-        var isPoison: Bool?
-    }
-
-    private struct RawDetectedGameInfoDTO: Decodable {
-        var suggestedTitle: String?
-        var courseName: String?
-        var format: String?
-        var isRated: Bool?
-        var players: [RawDetectedPlayerDTO]?
-    }
-
-    private struct RawAnalysisDTO: Decodable {
-        var summary: String
-        var detectedReplaySpeed: String?
-        var usableWindowNote: String?
-        var spoilersNote: String?
-        var missingTurnDetected: Bool?
-        var missingTurnExplanation: String?
-        var detectedGameInfo: RawDetectedGameInfoDTO?
-        var shots: [RawShotDTO]?
-        var highlights: [RawHighlightDTO]?
-        var openQuestions: [String]?
-        var broadcastPrep: RawBroadcastPrepDTO?
-    }
-
-    private struct RawShotDTO: Decodable {
-        var shotNumber: Int
-        var ballColor: String
-        var playerName: String?
-        var struckTime: Double
-        var actionSummary: String
-        var actionTime: Double?
-        var stopTime: Double?
-        var clearedWickets: [Int]?
-        var hitBalls: [String]?
-        var hitDeadBall: Bool?
-        var hitTurnStake: Bool?
-        var hitPoisonStake: Bool?
-        var knockedOutBalls: [String]?
-        var knockedOpponentThroughWicket: Bool?
-        var outOfBounds: Bool?
-        var placedBesideBall: Bool?
-        var isPoisonBall: Bool?
-        var shotsLeftAfter: Int?
-        var confidence: String?
-        var checkReason: String?
-    }
-
-    private struct RawHighlightDTO: Decodable {
-        var rank: Int
-        var title: String
-        var timestamp: Double
-        var whyItMatters: String
-        var category: String?
-    }
-
-    private struct RawHeyGenDTO: Decodable {
-        var clipFilename: String
-        var section: String
-        var spokenText: String
-        var approxSeconds: Double?
-        var isOnCameraHost: Bool?
-    }
-
-    private struct RawBeatDTO: Decodable {
-        var timeRange: String
-        var treatment: String
-        var lowerThirdHeadline: String?
-        var sourceTimestamp: String?
-    }
-
-    private struct RawBroadcastPrepDTO: Decodable {
-        var storyTitle: String
-        var hookIdea: String
-        var alternateAngle: String?
-        var targetDurationSeconds: Int?
-        var heyGenLines: [RawHeyGenDTO]?
-        var editBeats: [RawBeatDTO]?
-        var course3DNotes: String?
-        var spoilersToCrop: String?
-    }
-
-    private func parseJSONResponse(_ text: String, game: CroquetGame) throws -> ReplayAnalysisResult {
-        // Strip optional ```json ... ``` fences
-        var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.hasPrefix("```") {
-            if let firstNewline = cleaned.firstIndex(of: "\n") {
-                cleaned = String(cleaned[cleaned.index(after: firstNewline)...])
-            }
-            if cleaned.hasSuffix("```") {
-                cleaned = String(cleaned.dropLast(3))
-            }
-            cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        guard let data = cleaned.data(using: .utf8) else {
+    /// Parses Vision AI JSON tolerating common LLM quirks:
+    /// - Markdown fences or prose before/after the `{ ... }` object
+    /// - Timestamps formatted as `"0:14.2"`, `"14.2s"`, `"14.2"`, or `14.2`
+    /// - Numbers returned as strings (e.g. `"4"`, `"W4"`) or strings returned as numbers (e.g. `sourceTimestamp: 14.2`)
+    /// - Missing or `null` optional/nested fields
+    func parseJSONResponse(_ text: String, game: CroquetGame) throws -> ReplayAnalysisResult {
+        let jsonString = extractJSONObject(from: text)
+        guard let data = jsonString.data(using: .utf8) else {
             throw AnalyzerError.invalidJSONResponse("Non-UTF8 output")
         }
 
-        let dto: RawAnalysisDTO
+        let rootObj: Any
         do {
-            dto = try JSONDecoder().decode(RawAnalysisDTO.self, from: data)
+            rootObj = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
         } catch {
-            throw AnalyzerError.invalidJSONResponse(error.localizedDescription)
+            let snippet = String(jsonString.prefix(120)).replacingOccurrences(of: "\n", with: " ")
+            throw AnalyzerError.invalidJSONResponse("\(error.localizedDescription) (preview: \(snippet)…)")
         }
 
-        let shots: [ShotEntry] = (dto.shots ?? []).map { s in
-            let color = BallColor(rawValue: s.ballColor.lowercased()) ?? .red
+        // Handle case where model wraps object in a 1-element array `[ { ... } ]`
+        let dict: [String: Any]
+        if let d = rootObj as? [String: Any] {
+            dict = d
+        } else if let arr = rootObj as? [[String: Any]], let first = arr.first {
+            dict = first
+        } else {
+            throw AnalyzerError.invalidJSONResponse("Top-level JSON was not an object.")
+        }
+
+        let summary = cleanString(dict["summary"]) ?? "Replay analyzed."
+        let detectedReplaySpeed = cleanString(dict["detectedReplaySpeed"]) ?? "Unknown"
+        let usableWindowNote = cleanString(dict["usableWindowNote"]) ?? "Check overview.jpg"
+        let spoilersNote = cleanString(dict["spoilersNote"]) ?? ""
+        let missingTurnDetected = parseBool(dict["missingTurnDetected"]) ?? false
+        let missingTurnExplanation = cleanString(dict["missingTurnExplanation"]) ?? ""
+
+        // Shots
+        let rawShots = dict["shots"] as? [[String: Any]] ?? []
+        let shots: [ShotEntry] = rawShots.enumerated().map { idx, s in
+            let rawColor = (cleanString(s["ballColor"]) ?? "red").lowercased()
+            let color = BallColor(rawValue: rawColor) ?? .red
             let fallbackName = game.player(for: color)?.playerName ?? color.displayName
-            let conf = ShotConfidence(rawValue: (s.confidence ?? "SURE").uppercased()) ?? .sure
+            let confRaw = (cleanString(s["confidence"]) ?? "SURE").uppercased()
+            let conf = ShotConfidence(rawValue: confRaw) ?? .sure
+
+            let clearedWickets: [Int] = (s["clearedWickets"] as? [Any] ?? []).compactMap(parseInt)
+            let hitBalls: [BallColor] = (s["hitBalls"] as? [Any] ?? [])
+                .compactMap(cleanString)
+                .compactMap { BallColor(rawValue: $0.lowercased()) }
+            let knockedOut: [BallColor] = (s["knockedOutBalls"] as? [Any] ?? [])
+                .compactMap(cleanString)
+                .compactMap { BallColor(rawValue: $0.lowercased()) }
+
             return ShotEntry(
-                shotNumber: s.shotNumber,
+                shotNumber: parseInt(s["shotNumber"]) ?? (idx + 1),
                 ballColor: color,
-                playerName: s.playerName ?? fallbackName,
-                struckTime: s.struckTime,
-                actionSummary: s.actionSummary,
-                actionTime: s.actionTime,
-                stopTime: s.stopTime,
-                clearedWickets: s.clearedWickets ?? [],
-                hitBalls: (s.hitBalls ?? []).compactMap { BallColor(rawValue: $0.lowercased()) },
-                hitDeadBall: s.hitDeadBall ?? false,
-                hitTurnStake: s.hitTurnStake ?? false,
-                hitPoisonStake: s.hitPoisonStake ?? false,
-                knockedOutBalls: (s.knockedOutBalls ?? []).compactMap { BallColor(rawValue: $0.lowercased()) },
-                knockedOpponentThroughWicket: s.knockedOpponentThroughWicket ?? false,
-                outOfBounds: s.outOfBounds ?? false,
-                placedBesideBall: s.placedBesideBall ?? false,
-                isPoisonBall: s.isPoisonBall ?? false,
+                playerName: cleanString(s["playerName"]) ?? fallbackName,
+                struckTime: parseTimeSeconds(s["struckTime"]) ?? 0.0,
+                actionSummary: cleanString(s["actionSummary"]) ?? "Shot recorded",
+                actionTime: parseTimeSeconds(s["actionTime"]),
+                stopTime: parseTimeSeconds(s["stopTime"]),
+                clearedWickets: clearedWickets,
+                hitBalls: hitBalls,
+                hitDeadBall: parseBool(s["hitDeadBall"]) ?? false,
+                hitTurnStake: parseBool(s["hitTurnStake"]) ?? false,
+                hitPoisonStake: parseBool(s["hitPoisonStake"]) ?? false,
+                knockedOutBalls: knockedOut,
+                knockedOpponentThroughWicket: parseBool(s["knockedOpponentThroughWicket"]) ?? false,
+                outOfBounds: parseBool(s["outOfBounds"]) ?? false,
+                placedBesideBall: parseBool(s["placedBesideBall"]) ?? false,
+                isPoisonBall: parseBool(s["isPoisonBall"]) ?? false,
                 shotsLeftBefore: nil,
-                shotsLeftAfter: s.shotsLeftAfter,
+                shotsLeftAfter: parseInt(s["shotsLeftAfter"]),
                 isLastShot: false,
                 confidence: conf,
-                checkReason: s.checkReason
+                checkReason: cleanString(s["checkReason"])
             )
         }
 
-        let highlights: [HighlightEntry] = (dto.highlights ?? []).map { h in
+        // Highlights
+        let rawHighlights = dict["highlights"] as? [[String: Any]] ?? []
+        let highlights: [HighlightEntry] = rawHighlights.enumerated().map { idx, h in
             HighlightEntry(
-                rank: h.rank,
-                title: h.title,
-                timestamp: h.timestamp,
-                whyItMatters: h.whyItMatters,
-                category: h.category ?? "Highlight"
+                rank: parseInt(h["rank"]) ?? (idx + 1),
+                title: cleanString(h["title"]) ?? "Highlight \(idx + 1)",
+                timestamp: parseTimeSeconds(h["timestamp"]) ?? 0.0,
+                whyItMatters: cleanString(h["whyItMatters"]) ?? "",
+                category: cleanString(h["category"]) ?? "Highlight"
             )
         }
 
-        let prep: PCSNBroadcastPrep? = dto.broadcastPrep.map { p in
-            PCSNBroadcastPrep(
-                storyTitle: p.storyTitle,
-                hookIdea: p.hookIdea,
-                alternateAngle: p.alternateAngle,
-                targetDurationSeconds: p.targetDurationSeconds ?? 30,
-                heyGenLines: (p.heyGenLines ?? []).map { l in
-                    HeyGenLine(
-                        clipFilename: l.clipFilename,
-                        section: l.section,
-                        spokenText: l.spokenText,
-                        approxSeconds: l.approxSeconds ?? 4.0,
-                        isOnCameraHost: l.isOnCameraHost ?? true
-                    )
-                },
-                editBeats: (p.editBeats ?? []).map { b in
-                    EditBeat(
-                        timeRange: b.timeRange,
-                        treatment: b.treatment,
-                        lowerThirdHeadline: b.lowerThirdHeadline,
-                        sourceTimestamp: b.sourceTimestamp
-                    )
-                },
-                course3DNotes: p.course3DNotes ?? "",
-                spoilersToCrop: p.spoilersToCrop ?? ""
+        // Open questions
+        let openQuestions: [String] = (dict["openQuestions"] as? [Any] ?? []).compactMap(cleanString)
+
+        // Broadcast prep
+        var prep: PCSNBroadcastPrep? = nil
+        if let p = dict["broadcastPrep"] as? [String: Any] {
+            let rawLines = p["heyGenLines"] as? [[String: Any]] ?? []
+            let lines: [HeyGenLine] = rawLines.enumerated().map { idx, l in
+                HeyGenLine(
+                    clipFilename: cleanString(l["clipFilename"]) ?? String(format: "PCSN-%02d", idx + 1),
+                    section: cleanString(l["section"]) ?? "Line \(idx + 1)",
+                    spokenText: cleanString(l["spokenText"]) ?? "",
+                    approxSeconds: parseTimeSeconds(l["approxSeconds"]) ?? 4.0,
+                    isOnCameraHost: parseBool(l["isOnCameraHost"]) ?? true
+                )
+            }
+            let rawBeats = p["editBeats"] as? [[String: Any]] ?? []
+            let beats: [EditBeat] = rawBeats.map { b in
+                EditBeat(
+                    timeRange: cleanString(b["timeRange"]) ?? "",
+                    treatment: cleanString(b["treatment"]) ?? "",
+                    lowerThirdHeadline: cleanString(b["lowerThirdHeadline"]),
+                    sourceTimestamp: cleanString(b["sourceTimestamp"])
+                )
+            }
+            prep = PCSNBroadcastPrep(
+                storyTitle: cleanString(p["storyTitle"]) ?? game.title,
+                hookIdea: cleanString(p["hookIdea"]) ?? summary,
+                alternateAngle: cleanString(p["alternateAngle"]),
+                targetDurationSeconds: parseInt(p["targetDurationSeconds"]) ?? 30,
+                heyGenLines: lines,
+                editBeats: beats,
+                course3DNotes: cleanString(p["course3DNotes"]) ?? "",
+                spoilersToCrop: cleanString(p["spoilersToCrop"]) ?? ""
             )
         }
 
-        let detectedGameInfo: DetectedGameInfo? = dto.detectedGameInfo.map { info in
-            let parsedPlayers: [DetectedPlayerInfo] = (info.players ?? []).compactMap { p in
-                guard let color = BallColor(rawValue: p.ballColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else {
+        // Detected game info
+        var detectedGameInfo: DetectedGameInfo? = nil
+        if let info = dict["detectedGameInfo"] as? [String: Any] {
+            let rawPlayers = info["players"] as? [[String: Any]] ?? []
+            let parsedPlayers: [DetectedPlayerInfo] = rawPlayers.compactMap { p in
+                guard let rawColor = cleanString(p["ballColor"])?.lowercased(),
+                      let color = BallColor(rawValue: rawColor) else {
                     return nil
                 }
-                var name = p.playerName.trimmingCharacters(in: .whitespacesAndNewlines)
+                var name = cleanString(p["playerName"]) ?? color.displayName
                 if name.caseInsensitiveCompare("YOU") == .orderedSame {
                     name = "Dave"
                 }
-                if name.isEmpty {
-                    name = color.displayName
-                }
-                let cleanedTeam = p.teamName?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let finalTeam = (cleanedTeam == nil || cleanedTeam == "" || cleanedTeam?.lowercased() == "null") ? nil : cleanedTeam
                 return DetectedPlayerInfo(
                     playerName: name,
                     ballColor: color,
-                    teamName: finalTeam,
-                    nextWicket: p.nextWicket,
-                    isPoison: p.isPoison
+                    teamName: cleanString(p["teamName"]),
+                    nextWicket: parseInt(p["nextWicket"]),
+                    isPoison: parseBool(p["isPoison"])
                 )
             }
+
             let parsedFormat: GameFormat? = {
-                guard let raw = info.format?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty, raw != "null" else {
-                    return nil
-                }
+                guard let raw = cleanString(info["format"])?.lowercased() else { return nil }
                 if let exact = GameFormat.allCases.first(where: { $0.rawValue.lowercased() == raw }) {
                     return exact
                 }
@@ -547,32 +495,113 @@ struct VisionAnalyzerService {
                 if raw.contains("ffa") || raw.contains("1-ball") { return .freeForAllOneBall }
                 return nil
             }()
-            let cleanCourse = info.courseName?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let finalCourse = (cleanCourse == nil || cleanCourse == "" || cleanCourse?.lowercased() == "null") ? nil : cleanCourse
-            let cleanTitle = info.suggestedTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let finalTitle = (cleanTitle == nil || cleanTitle == "" || cleanTitle?.lowercased() == "null") ? nil : cleanTitle
 
-            return DetectedGameInfo(
-                suggestedTitle: finalTitle,
-                courseName: finalCourse,
+            detectedGameInfo = DetectedGameInfo(
+                suggestedTitle: cleanString(info["suggestedTitle"]),
+                courseName: cleanString(info["courseName"]),
                 format: parsedFormat,
-                isRated: info.isRated,
+                isRated: parseBool(info["isRated"]),
                 players: parsedPlayers
             )
         }
 
         return ReplayAnalysisResult(
-            summary: dto.summary,
-            detectedReplaySpeed: dto.detectedReplaySpeed ?? "Unknown",
-            usableWindowNote: dto.usableWindowNote ?? "Check overview.jpg",
-            spoilersNote: dto.spoilersNote ?? "",
-            missingTurnDetected: dto.missingTurnDetected ?? false,
-            missingTurnExplanation: dto.missingTurnExplanation ?? "",
+            summary: summary,
+            detectedReplaySpeed: detectedReplaySpeed,
+            usableWindowNote: usableWindowNote,
+            spoilersNote: spoilersNote,
+            missingTurnDetected: missingTurnDetected,
+            missingTurnExplanation: missingTurnExplanation,
             detectedGameInfo: detectedGameInfo,
             shots: shots,
             highlights: highlights,
-            openQuestions: dto.openQuestions ?? [],
+            openQuestions: openQuestions,
             broadcastPrep: prep
         )
+    }
+
+    private func extractJSONObject(from text: String) -> String {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip markdown fences if present
+        if s.hasPrefix("```") {
+            if let nl = s.firstIndex(of: "\n") {
+                s = String(s[s.index(after: nl)...])
+            }
+            if let endFence = s.range(of: "```", options: .backwards) {
+                s = String(s[..<endFence.lowerBound])
+            }
+            s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // Extract outermost { ... } if surrounded by prose
+        if let firstBrace = s.firstIndex(of: "{"), let lastBrace = s.lastIndex(of: "}") , firstBrace < lastBrace {
+            return String(s[firstBrace...lastBrace])
+        }
+        return s
+    }
+
+    private func cleanString(_ value: Any?) -> String? {
+        guard let value, !(value is NSNull) else { return nil }
+        let raw: String
+        if let s = value as? String {
+            raw = s
+        } else if let n = value as? NSNumber {
+            raw = n.stringValue
+        } else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.lowercased() == "null" || trimmed.lowercased() == "none" {
+            return nil
+        }
+        return trimmed
+    }
+
+    private func parseBool(_ value: Any?) -> Bool? {
+        guard let value, !(value is NSNull) else { return nil }
+        if let b = value as? Bool { return b }
+        if let n = value as? NSNumber { return n.boolValue }
+        if let s = value as? String {
+            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "yes", "1": return true
+            case "false", "no", "0": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+
+    private func parseInt(_ value: Any?) -> Int? {
+        guard let value, !(value is NSNull) else { return nil }
+        if let i = value as? Int { return i }
+        if let d = value as? Double { return Int(d.rounded()) }
+        if let n = value as? NSNumber { return n.intValue }
+        if let s = value as? String {
+            let digits = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let direct = Int(digits) { return direct }
+            // Handle strings like "W7" or "wicket 7"
+            let numOnly = digits.filter { $0.isNumber || $0 == "-" }
+            return Int(numOnly)
+        }
+        return nil
+    }
+
+    /// Parses seconds from Double, Int, `"14.2"`, `"14.2s"`, or `"1:33.7"`.
+    private func parseTimeSeconds(_ value: Any?) -> Double? {
+        guard let value, !(value is NSNull) else { return nil }
+        if let d = value as? Double { return d }
+        if let i = value as? Int { return Double(i) }
+        if let n = value as? NSNumber { return n.doubleValue }
+        if let s = value as? String {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "s", with: "", options: .caseInsensitive)
+                .trimmingCharacters(in: .whitespaces)
+            if let direct = Double(trimmed) { return direct }
+            // Handle MM:SS.d format like "0:14.2" or "1:33.7"
+            let parts = trimmed.split(separator: ":")
+            if parts.count == 2, let m = Double(parts[0]), let sec = Double(parts[1]) {
+                return m * 60.0 + sec
+            }
+        }
+        return nil
     }
 }

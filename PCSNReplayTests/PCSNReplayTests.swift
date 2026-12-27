@@ -97,4 +97,45 @@ final class PCSNReplayTests: XCTestCase {
         XCTAssertEqual(Array(bytes.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
         XCTAssertGreaterThan(bytes.count, 100)
     }
+
+    func testResilientVisionJSONParsingWithMessyLLMTypes() throws {
+        let messy = """
+        Here is your analysis:
+        ```json
+        {
+          "summary": "Magnus clears wicket 7.",
+          "shots": [
+            {
+              "shotNumber": "1",
+              "ballColor": "Blue",
+              "playerName": null,
+              "struckTime": "1:04.5",
+              "actionSummary": "Clears wicket 7",
+              "actionTime": "65.2s",
+              "clearedWickets": ["W7"],
+              "shotsLeftAfter": "1"
+            }
+          ],
+          "highlights": [
+            { "rank": "1", "title": "Clutch shot", "timestamp": "1:04.5", "whyItMatters": "Big wicket" }
+          ],
+          "broadcastPrep": {
+            "storyTitle": "Magnus at Pyramids",
+            "hookIdea": "One shot left.",
+            "editBeats": [
+              { "timeRange": "0:00-0:05", "treatment": "Opener", "sourceTimestamp": 64.5 }
+            ]
+          }
+        }
+        ```
+        """
+        let game = CroquetGame(title: "Magnus at Pyramids", players: [PlayerBall(playerName: "Magnus", ballColor: .blue)])
+        let parsed = try VisionAnalyzerService().parseJSONResponse(messy, game: game)
+        XCTAssertEqual(parsed.shots.count, 1)
+        XCTAssertEqual(parsed.shots[0].struckTime, 64.5, accuracy: 0.01)
+        XCTAssertEqual(parsed.shots[0].clearedWickets, [7])
+        XCTAssertEqual(parsed.shots[0].playerName, "Magnus")
+        XCTAssertEqual(parsed.highlights.first?.timestamp ?? 0, 64.5, accuracy: 0.01)
+        XCTAssertEqual(parsed.broadcastPrep?.editBeats.first?.sourceTimestamp, "64.5")
+    }
 }

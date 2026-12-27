@@ -189,4 +189,17 @@ final class PCSNReplayTests: XCTestCase {
         XCTAssertEqual(OnDeviceHUDAnalyzer.extractCallout("NICE! WICKET CLEARED"), "WICKET CLEARED")
         XCTAssertEqual(OnDeviceHUDAnalyzer.extractCallout("YELLOW CONTACT +2"), "YELLOW CONTACT")
     }
+
+    func testRulesDoesNotSpamErrorsOnTurnMarkersChimesAndMapPass() {
+        let shots: [ShotEntry] = [
+            ShotEntry(shotNumber: 1, ballColor: .blue, playerName: "David", struckTime: 1.5, actionSummary: "Blue Turn (Wicket 4 • 1 ft • 1 SHOT)", shotsLeftAfter: 1),
+            ShotEntry(shotNumber: 2, ballColor: .blue, playerName: "David", struckTime: 3.7, actionSummary: "CHIME (Wicket / Stake) (195 Hz score chime (+1 shot))", shotsLeftAfter: 1),
+            ShotEntry(shotNumber: 3, ballColor: .blue, playerName: "David", struckTime: 10.9, actionSummary: "[MAP PASS] CHIME (Wicket / Stake)", shotsLeftAfter: 1)
+        ]
+        let validated = PoisonCroquetRules.validateAndAnnotate(shots)
+        XCTAssertEqual(validated[0].confidence, .sure)
+        XCTAssertEqual(validated[1].confidence, .sure)
+        XCTAssertEqual(validated[2].confidence, .sure)
+        XCTAssertEqual(validated[1].shotsLeftAfter, 1)
+    }
 }

@@ -118,6 +118,8 @@ actor OnDeviceVideoProcessor {
             closeupImageNames: closeupNames,
             mapImageNames: mapNames,
             mapTimestamps: mapTimes,
+            mapWindowStarts: mapWindows.map(\.0),
+            mapWindowEnds: mapWindows.map(\.1),
             zoomImageNames: [],
             sounds: sounds,
             usableStart: usable?.0,

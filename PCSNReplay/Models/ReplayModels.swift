@@ -99,6 +99,8 @@ struct ProcessedMediaArtifacts: Codable, Hashable {
     var closeupImageNames: [String] = []
     var mapImageNames: [String] = []
     var mapTimestamps: [Double] = []
+    var mapWindowStarts: [Double] = []
+    var mapWindowEnds: [Double] = []
     var zoomImageNames: [String] = [] // --at generated strips
     var sounds: [SoundEvent] = []
     var usableStart: Double?

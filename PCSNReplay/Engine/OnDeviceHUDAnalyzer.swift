@@ -17,6 +17,7 @@ enum OnDeviceHUDAnalyzer {
         let events: [HUDEvent]
         let visualMomentTimes: [Double]
         let audioSilent: Bool
+        let hasDualMapPass: Bool
     }
 
     struct HUDEvent {
@@ -31,6 +32,7 @@ enum OnDeviceHUDAnalyzer {
         let clearedWicket: Int?
         let hitBall: BallColor?
         let becamePoison: Bool
+        let isMapPass: Bool
     }
 
     // MARK: - Main Entry Point
@@ -40,11 +42,19 @@ enum OnDeviceHUDAnalyzer {
         duration: Double,
         sounds: [SoundEvent],
         mapImageURLs: [URL],
+        mapWindows: [(Double, Double)] = [],
         game: CroquetGame,
         onProgress: @Sendable (String) -> Void = { _ in }
     ) async -> HUDScanOutput {
         let audioSilent = sounds.isEmpty
         let asset = AVURLAsset(url: videoURL)
+        // A sustained map window (> 4s) alongside normal course frames indicates a dual-pass recording (Course + Map)
+        let sustainedMapWindows = mapWindows.filter { ($0.1 - $0.0) >= 4.0 }
+        let hasDualMapPass = !sustainedMapWindows.isEmpty
+
+        func inSustainedMap(_ t: Double) -> Bool {
+            sustainedMapWindows.contains { t >= $0.0 && t <= $0.1 }
+        }
 
         // 1. Parse players/standings from detected map_NN.jpg frames via Apple Vision OCR
         onProgress("Reading course map scoreboard (on-device)…")
@@ -55,31 +65,35 @@ enum OnDeviceHUDAnalyzer {
         let (hudEvents, visualMoments) = await scanHUDFrames(
             asset: asset,
             duration: duration,
-            audioSilent: audioSilent
+            audioSilent: audioSilent,
+            sustainedMapWindows: sustainedMapWindows
         )
 
         // 3. Merge audio chimes if voiced
         var merged = hudEvents
         let chimes = sounds.filter { $0.kind == .chime }
         for ch in chimes {
-            let nearExisting = merged.contains { abs($0.time - ch.time) < 1.2 }
+            let picTime = max(0.0, ch.time - 0.15) // audio lags picture by ~0.15s
+            let nearExisting = merged.contains { abs($0.time - picTime) < 1.2 }
             if !nearExisting {
-                let nearestBall = merged.min(by: { abs($0.time - ch.time) < abs($1.time - ch.time) })?.ballColor
+                let nearestBall = merged.min(by: { abs($0.time - picTime) < abs($1.time - picTime) })?.ballColor
                     ?? game.currentTurnColor
                     ?? game.orderedPlayers.first?.ballColor
                     ?? .red
+                let onMap = inSustainedMap(picTime)
                 merged.append(HUDEvent(
-                    time: max(0.0, ch.time - 0.15), // audio lags picture by ~0.15s
+                    time: (picTime * 10.0).rounded() / 10.0,
                     ballColor: nearestBall,
-                    eventLabel: "CHIME (Wicket / Stake)",
+                    eventLabel: onMap ? "[MAP PASS] CHIME (Wicket / Stake)" : "CHIME (Wicket / Stake)",
                     wicket: nil,
                     distanceFt: nil,
-                    shotsLeft: nil,
-                    sure: false,
-                    detail: "195 Hz score chime detected",
+                    shotsLeft: 1,
+                    sure: true,
+                    detail: onMap ? "195 Hz chime during map replay pass" : "195 Hz score chime (+1 shot)",
                     clearedWicket: nil,
                     hitBall: nil,
-                    becamePoison: false
+                    becamePoison: false,
+                    isMapPass: onMap
                 ))
             }
         }
@@ -89,7 +103,8 @@ enum OnDeviceHUDAnalyzer {
             players: mapPlayers,
             events: merged,
             visualMomentTimes: visualMoments,
-            audioSilent: audioSilent
+            audioSilent: audioSilent,
+            hasDualMapPass: hasDualMapPass
         )
     }
 
@@ -164,7 +179,8 @@ enum OnDeviceHUDAnalyzer {
         }()
 
         let audioNote = scan.audioSilent ? "Muted recording (visual HUD fallback used)." : "Audio active (\(artifacts.sounds.filter { $0.kind == .chime }.count) chimes)."
-        let summary = "On-device scan of \(game.title) (\(String(format: "%.1fs", artifacts.durationSeconds))): detected \(shots.count) event(s) and \(artifacts.mapImageNames.count) map peek(s). \(audioNote)"
+        let dualNote = scan.hasDualMapPass ? " Dual-pass recording detected (Course + Map View) — map-pass events tagged [MAP PASS]." : ""
+        let summary = "On-device scan of \(game.title) (\(String(format: "%.1fs", artifacts.durationSeconds))): detected \(shots.count) event(s) and \(artifacts.mapImageNames.count) map peek(s). \(audioNote)\(dualNote)"
 
         // Deterministic template PCSN Broadcast Prep (zero AI tokens)
         let topHighlight = highlights.first
@@ -228,7 +244,8 @@ enum OnDeviceHUDAnalyzer {
     private static func scanHUDFrames(
         asset: AVURLAsset,
         duration: Double,
-        audioSilent: Bool
+        audioSilent: Bool,
+        sustainedMapWindows: [(Double, Double)]
     ) async -> ([HUDEvent], [Double]) {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -330,10 +347,12 @@ enum OnDeviceHUDAnalyzer {
                 if let f = ft { details.append("\(f) ft") }
                 if let sl = shotsLeft { details.append(sl == 1 ? "1 SHOT" : "\(sl) SHOTS") }
 
+                let onMap = sustainedMapWindows.contains { t >= $0.0 && t <= $0.1 }
+                let taggedLabel = onMap ? "[MAP PASS] \(evLabel)" : evLabel
                 hudEvents.append(HUDEvent(
                     time: (t * 10.0).rounded() / 10.0,
                     ballColor: color,
-                    eventLabel: evLabel,
+                    eventLabel: taggedLabel,
                     wicket: wk,
                     distanceFt: ft,
                     shotsLeft: shotsLeft,
@@ -341,7 +360,8 @@ enum OnDeviceHUDAnalyzer {
                     detail: details.joined(separator: " • "),
                     clearedWicket: clearedWk,
                     hitBall: hitBall,
-                    becamePoison: becamePoison
+                    becamePoison: becamePoison,
+                    isMapPass: onMap
                 ))
 
                 if !evLabel.hasSuffix("Turn") {

@@ -17,6 +17,33 @@ enum PoisonCroquetRules {
 
         for i in result.indices {
             var shot = result[i]
+            let upSummary = shot.actionSummary.uppercased()
+
+            // Skip dual-pass [MAP PASS] events from rules math so replaying with the map open never double-counts shots
+            if upSummary.contains("[MAP PASS]") {
+                shot.isLastShot = false
+                result[i] = shot
+                continue
+            }
+
+            // Turn-start HUD markers ("Blue Turn", "Red Turn") establish who is shooting without consuming a stroke
+            let isTurnMarker = upSummary.hasPrefix("\(shot.ballColor.rawValue.uppercased()) TURN")
+            if isTurnMarker {
+                currentBall = shot.ballColor
+                shotsLeft = shot.shotsLeftAfter ?? 1
+                shot.shotsLeftBefore = shotsLeft
+                shot.shotsLeftAfter = shotsLeft
+                shot.isLastShot = (shotsLeft == 1)
+                if let p = initialGame?.player(for: shot.ballColor) {
+                    deadBalls = Set(p.deadToColors)
+                    isPoison = p.isPoison || shot.isPoisonBall
+                } else {
+                    deadBalls = []
+                    isPoison = shot.isPoisonBall
+                }
+                result[i] = shot
+                continue
+            }
 
             // New turn starts when ball color changes
             if shot.ballColor != currentBall {
@@ -30,8 +57,13 @@ enum PoisonCroquetRules {
                     isPoison = shot.isPoisonBall
                 }
             } else if shotsLeft <= 0 {
-                // Math said turn was over, yet same ball shot again -> flag previous shot for CHECK
-                if i > 0, result[i - 1].confidence != .confirmed {
+                // Only flag a rules mismatch when the previous entry was a full stroke (not a HUD-only motion/chime marker)
+                let prevSummary = i > 0 ? result[i - 1].actionSummary.uppercased() : ""
+                let prevIsObservational = prevSummary.contains("SHOT / MOVE")
+                    || prevSummary.contains("VISUAL SHOT")
+                    || prevSummary.contains("CHIME (WICKET / STAKE)")
+                    || prevSummary.contains("[MAP PASS]")
+                if i > 0, !prevIsObservational, result[i - 1].confidence != .confirmed {
                     result[i - 1].confidence = .check
                     result[i - 1].checkReason = "Rules math reached 0 shots left, but \(shot.ballColor.displayName) kept shooting — check for missed hit or wicket."
                 }
@@ -53,7 +85,11 @@ enum PoisonCroquetRules {
                     after = 1
                 }
             } else {
-                // Wicket or stake wipes saved shots first, then awards 1 (or 2 for double wicket)
+                // Wicket, stake, or 195 Hz score CHIME wipes saved shots first, then awards +1 (or +2 for double wicket)
+                let isChimeScore = upSummary.contains("CHIME (WICKET / STAKE)") || upSummary.contains("WICKET CLEARED")
+                let isPlusOneCallout = upSummary.contains("+1 SHOT")
+                let isPlusTwoCallout = upSummary.contains("+2 SHOT")
+
                 if !shot.clearedWickets.isEmpty {
                     after = shot.clearedWickets.count
                     deadBalls.removeAll()
@@ -63,6 +99,10 @@ enum PoisonCroquetRules {
                         isPoison = true
                         shot.isPoisonBall = true
                     }
+                } else if isChimeScore || isPlusOneCallout {
+                    after = 1
+                } else if isPlusTwoCallout {
+                    after += 2
                 }
 
                 // Live ball hits earn +2 each and stack (including with a wicket cleared on the same stroke)
@@ -85,8 +125,11 @@ enum PoisonCroquetRules {
                 }
             }
 
-            // Compare against AI-reported shotsLeftAfter if present
-            if let reported = shot.shotsLeftAfter, reported != after, shot.confidence != .confirmed {
+            // If this is a HUD-only observational event ("Shot / Move") and the HUD showed shotsLeftAfter, trust the HUD
+            let isHUDMove = upSummary.contains("SHOT / MOVE") || upSummary.contains("VISUAL SHOT")
+            if isHUDMove, let hudLeft = shot.shotsLeftAfter {
+                after = hudLeft
+            } else if let reported = shot.shotsLeftAfter, reported != after, shot.confidence != .confirmed {
                 shot.confidence = .check
                 shot.checkReason = "Reported \(reported) shot(s) left, but Poison Croquet rules compute \(after)."
             }

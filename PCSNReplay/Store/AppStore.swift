@@ -372,11 +372,13 @@ final class AppStore: ObservableObject {
             if let freshIdx = clips.firstIndex(where: { $0.id == clipID }),
                let parentGame = game(for: clips[freshIdx].gameID) {
                 let mapURLs = artifacts.mapImageNames.map { outURL.appendingPathComponent($0) }
+                let mapWindows = Array(zip(artifacts.mapWindowStarts, artifacts.mapWindowEnds))
                 let hudScan = await OnDeviceHUDAnalyzer.analyze(
                     videoURL: vidURL,
                     duration: artifacts.durationSeconds,
                     sounds: artifacts.sounds,
                     mapImageURLs: mapURLs,
+                    mapWindows: mapWindows,
                     game: parentGame
                 ) { status in
                     Task { @MainActor [weak self] in

@@ -781,9 +781,18 @@ final class AppStore: ObservableObject {
         games[gIdx].serverGameID = cloudGame.id
         save()
 
-        let gameClips = clips(for: gameID).reversed()
+        // Save whose turn is next in the game's /save file (per Website v0.225 #234)
+        if let turnColor = games[gIdx].currentTurnColor {
+            try? await bnsnCloudService.savePCSNGameJSON(
+                serverGameID: cloudGame.id,
+                content: ["turn": turnColor.rawValue]
+            )
+        }
+
+        let gameClips = Array(clips(for: gameID).reversed())
         var syncedCount = 0
-        for clip in gameClips {
+        for (idx, clip) in gameClips.enumerated() {
+            let clipOrder = idx + 1
             let cloudReplay = try await bnsnCloudService.upsertPCSNReplay(
                 clip: clip,
                 game: games[gIdx],
@@ -795,8 +804,8 @@ final class AppStore: ObservableObject {
                 clips[cIdx].serverAutoMatchNote = cloudReplay.autoMatch?.why
             }
 
-            // Save versioned /save JSON on the replay (per Website v0.217 PCSN-APP-FORMAT.md)
-            if let shotsDict = BNSNCloudService.buildShotsJSONObject(game: games[gIdx], clip: clip) {
+            // Save versioned /save JSON on the replay (per Website v0.225 #234)
+            if let shotsDict = BNSNCloudService.buildShotsJSONObject(game: games[gIdx], clip: clip, clipOrder: clipOrder) {
                 try? await bnsnCloudService.savePCSNReplayJSON(serverReplayID: cloudReplay.id, content: shotsDict)
             }
 
@@ -805,7 +814,7 @@ final class AppStore: ObservableObject {
             if let md = PCSNPrepFormatter.markdownReport(game: games[gIdx], clip: clip).data(using: .utf8) {
                 files.append(("report.md", md, "text/markdown"))
             }
-            if let shotsData = BNSNCloudService.buildShotsJSONData(game: games[gIdx], clip: clip) {
+            if let shotsData = BNSNCloudService.buildShotsJSONData(game: games[gIdx], clip: clip, clipOrder: clipOrder) {
                 files.append(("shots.json", shotsData, "application/json"))
             }
             let artDir = artifactsURL(for: clip)

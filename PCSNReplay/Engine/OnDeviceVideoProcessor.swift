@@ -76,7 +76,7 @@ actor OnDeviceVideoProcessor {
         if !overviewTiles.isEmpty {
             let stamped = overviewTiles.map { stamp(image: $0.image, text: String(format: "%.1f", $0.time)) }
             let grid = makeGrid(tiles: stamped, columns: 8)
-            try saveJPEG(grid, to: outputDir.appendingPathComponent(overviewName), quality: 0.88)
+            try saveJPEG(grid, to: outputDir.appendingPathComponent(overviewName), quality: 0.80)
         }
 
         // Detect overhead map peeks & usable gameplay window
@@ -91,7 +91,7 @@ actor OnDeviceVideoProcessor {
             for (idx, frame) in mapFrames.enumerated() {
                 let name = String(format: "map_%02d.jpg", idx + 1)
                 let stamped = stamp(image: frame.image, text: String(format: "MAP %.1fs", frame.time))
-                try saveJPEG(stamped, to: outputDir.appendingPathComponent(name), quality: 0.92)
+                try saveJPEG(stamped, to: outputDir.appendingPathComponent(name), quality: 0.82)
                 mapNames.append(name)
             }
         }
@@ -394,7 +394,7 @@ actor OnDeviceVideoProcessor {
             let tiles = slice.flatMap { $0 }
             let grid = makeGrid(tiles: tiles, columns: 10)
             let name = String(format: "closeup_%02d.jpg", sheetIndex)
-            try saveJPEG(grid, to: outputDir.appendingPathComponent(name), quality: 0.88)
+            try saveJPEG(grid, to: outputDir.appendingPathComponent(name), quality: 0.80)
             names.append(name)
             cursor += rowsPerSheet
             sheetIndex += 1
@@ -569,7 +569,10 @@ actor OnDeviceVideoProcessor {
 
     private func stamp(image: UIImage, text: String) -> UIImage {
         let size = image.size
-        let renderer = UIGraphicsImageRenderer(size: size)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: fmt)
         return renderer.image { _ in
             image.draw(at: .zero)
             let fontSize = max(11.0, size.width / 11.0)
@@ -592,7 +595,11 @@ actor OnDeviceVideoProcessor {
         let rows = (tiles.count + columns - 1) / columns
         let canvasSize = CGSize(width: CGFloat(columns) * tileW, height: CGFloat(rows) * tileH)
 
-        let renderer = UIGraphicsImageRenderer(size: canvasSize)
+        // Force 1x pixel scale (prevents 3x Retina 38 MP grids that caused 10 MB JPEGs!)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: canvasSize, format: fmt)
         return renderer.image { ctx in
             UIColor.black.setFill()
             ctx.fill(CGRect(origin: .zero, size: canvasSize))

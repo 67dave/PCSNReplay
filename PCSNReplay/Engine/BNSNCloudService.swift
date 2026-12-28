@@ -370,6 +370,30 @@ struct BNSNCloudService {
         return facts
     }
 
+    /// Saves the versioned `/save` JSON object on a PCSN game (`PUT /bnadmin/api/pcsn/games/<id>/save`).
+    func savePCSNGameJSON(serverGameID: Int, baseVersion: Int = 0, content: [String: Any]) async throws {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        let urlStr = "\(cleanBase)/bnadmin/api/pcsn/games/\(serverGameID)/save"
+        guard let url = URL(string: urlStr) else { throw CloudError.invalidURL(urlStr) }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "PUT"
+        req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 30
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": baseVersion, "content": content])
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { return }
+        if http.statusCode == 409,
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let cur = root["current"] as? [String: Any],
+           let curVer = intVal(cur["version"]) {
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": curVer, "content": content])
+            _ = try await URLSession.shared.data(for: req)
+        }
+    }
+
     /// Saves the versioned `/save` JSON object on a PCSN replay (`PUT /bnadmin/api/pcsn/replays/<id>/save`).
     func savePCSNReplayJSON(serverReplayID: Int, baseVersion: Int = 0, content: [String: Any]) async throws {
         guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
@@ -396,39 +420,63 @@ struct BNSNCloudService {
         }
     }
 
-    /// Builds a unified `shots.json` object matching `croquet_scan.py v1.0.0` (`schema_version: 1`).
-    static func buildShotsJSONObject(game: CroquetGame, clip: ReplayClip) -> [String: Any]? {
+    /// Builds a unified `shots.json` + Website v0.225 `/save` payload (`#234` + `croquet_scan.py` `schema_version: 1`).
+    static func buildShotsJSONObject(game: CroquetGame, clip: ReplayClip, clipOrder: Int? = nil) -> [String: Any]? {
         let audioSilent = (clip.artifacts?.sounds.isEmpty ?? true)
+        let chimeCount = clip.artifacts?.sounds.filter { $0.kind == .chime }.count ?? 0
+
+        // Sync each player's wicket with the highest wicket observed in this clip's shots (fixes #223 mismatch)
+        var highestWicketByColor: [BallColor: Int] = [:]
+        for s in (clip.analysis?.shots ?? []) {
+            if let maxCleared = s.clearedWickets.max() {
+                highestWicketByColor[s.ballColor] = max(highestWicketByColor[s.ballColor] ?? 0, maxCleared + 1)
+            }
+            if let (hudWk, _) = Optional(OnDeviceHUDAnalyzer.parseWicketAndDist(s.actionSummary)), let wk = hudWk {
+                highestWicketByColor[s.ballColor] = max(highestWicketByColor[s.ballColor] ?? 0, wk)
+            }
+        }
+
         let playersArr: [[String: Any]] = game.orderedPlayers.map { p in
-            [
+            let syncedWicket = max(p.nextWicket, highestWicketByColor[p.ballColor] ?? p.nextWicket)
+            return [
                 "color": p.ballColor.rawValue.uppercased(),
+                "ball": p.ballColor.rawValue,
                 "name": p.playerName,
-                "wicket": p.nextWicket
+                "wicket": syncedWicket
             ]
         }
+
         let eventsArr: [[String: Any]] = (clip.analysis?.shots ?? []).map { s in
             [
                 "t": s.struckTime,
-                "ball": s.ballColor.rawValue.uppercased(),
+                "ball": s.ballColor.rawValue,
                 "event": s.actionSummary,
                 "shots_left": s.shotsLeftAfter.map { "\($0) SHOT" } ?? "",
                 "sure": s.confidence != .check,
-                "detail": s.actionSummary
+                "last": s.isLastShot,
+                "detail": s.userNote ?? ""
             ]
         }
         let mapsArr: [[String: Any]] = zip(
             clip.artifacts?.mapTimestamps ?? [],
             clip.artifacts?.mapImageNames ?? []
         ).map { t, name in ["t": t, "still": name] }
-        let needsPerson: [String] = (clip.analysis?.shots ?? [])
-            .filter { $0.confidence == .check }
-            .map { "Shot \($0.shotNumber) @ \($0.formattedStruck): \($0.checkReason ?? $0.actionSummary)" }
+
+        // Keep needs_person concise (one summary line if many shots need checking, per #223/#234)
+        let checkShots = (clip.analysis?.shots ?? []).filter { $0.confidence == .check }
+        let needsPerson: [String]
+        if checkShots.count > 4 {
+            needsPerson = ["\(checkShots.count) events marked check — review in Sheets & Zoom."]
+        } else {
+            needsPerson = checkShots.map { "Shot \($0.shotNumber) @ \($0.formattedStruck): \($0.checkReason ?? $0.actionSummary)" }
+        }
 
         var root: [String: Any] = [
             "schema_version": 1,
             "script_version": "iOS-1.1.0",
             "video": clip.originalFilename,
-            "duration": clip.artifacts?.durationSeconds ?? 0,
+            "duration": ((clip.artifacts?.durationSeconds ?? 0) * 10.0).rounded() / 10.0,
+            "chimes": chimeCount,
             "start": clip.artifacts?.usableStart ?? 0,
             "end": clip.artifacts?.usableEnd ?? (clip.artifacts?.durationSeconds ?? 0),
             "audio_silent": audioSilent,
@@ -437,13 +485,74 @@ struct BNSNCloudService {
             "maps": mapsArr,
             "needs_person": needsPerson
         ]
+
+        // Clip order number (#234)
+        if let order = clipOrder {
+            root["clip"] = order
+        } else if let parsedNum = Int(clip.label.filter(\.isNumber)) {
+            root["clip"] = parsedNum
+        }
+
+        // Website v0.225 Full Details & PCSN Prep fields (#234)
+        if let analysis = clip.analysis {
+            root["recap"] = analysis.summary
+            root["highlights"] = analysis.highlights
+                .sorted { $0.rank < $1.rank }
+                .map { h in
+                    [
+                        "t": h.timestamp,
+                        "text": h.whyItMatters.isEmpty ? h.title : "\(h.title) — \(h.whyItMatters)"
+                    ] as [String: Any]
+                }
+
+            if let prep = analysis.broadcastPrep {
+                let heygenArr: [[String: Any]] = prep.heyGenLines.map { l in
+                    [
+                        "title": l.section.isEmpty ? l.clipFilename : l.section,
+                        "text": l.spokenText
+                    ]
+                }
+                let beatsArr: [[String: Any]] = prep.editBeats.map { b in
+                    let (startSec, endSec) = Self.parseBeatRange(b.timeRange)
+                    var d: [String: Any] = [
+                        "start": startSec,
+                        "end": endSec,
+                        "text": b.lowerThirdHeadline.map { "\($0): \(b.treatment)" } ?? b.treatment
+                    ]
+                    if let src = b.sourceTimestamp { d["source"] = src }
+                    return d
+                }
+                root["prep"] = [
+                    "hook": prep.hookIdea.isEmpty ? prep.storyTitle : "\(prep.storyTitle) — \(prep.hookIdea)",
+                    "heygen": heygenArr,
+                    "beats": beatsArr
+                ]
+            }
+        }
+
         if let hash = clip.contentHash { root["video_sha256"] = hash }
         return root
     }
 
-    /// Builds a shared `shots.json` compatible with `croquet_scan.py v1.0.0` (`schema_version: 1`).
-    static func buildShotsJSONData(game: CroquetGame, clip: ReplayClip) -> Data? {
-        guard let root = buildShotsJSONObject(game: game, clip: clip) else { return nil }
+    private static func parseBeatRange(_ range: String) -> (Double, Double) {
+        let normalized = range.replacingOccurrences(of: "–", with: "-").replacingOccurrences(of: "—", with: "-")
+        let parts = normalized.split(separator: "-").map { $0.trimmingCharacters(in: .whitespaces) }
+        func toSec(_ s: String) -> Double {
+            let comps = s.split(separator: ":")
+            if comps.count == 2, let m = Double(comps[0]), let sec = Double(comps[1]) {
+                return m * 60.0 + sec
+            }
+            return Double(s.replacingOccurrences(of: "s", with: "")) ?? 0
+        }
+        if parts.count == 2 {
+            return (toSec(parts[0]), toSec(parts[1]))
+        }
+        return (0, 0)
+    }
+
+    /// Builds a shared `shots.json` compatible with `croquet_scan.py v1.1.0` (`schema_version: 1`) + Website v0.225.
+    static func buildShotsJSONData(game: CroquetGame, clip: ReplayClip, clipOrder: Int? = nil) -> Data? {
+        guard let root = buildShotsJSONObject(game: game, clip: clip, clipOrder: clipOrder) else { return nil }
         return try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
     }
 

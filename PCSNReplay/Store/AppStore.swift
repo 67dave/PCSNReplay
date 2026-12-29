@@ -226,6 +226,7 @@ final class AppStore: ObservableObject {
 
         // Attach to destination game
         clips[cIdx].gameID = targetGameID
+        clips[cIdx].needsSync = true
         if !games[targetIdx].replayIDs.contains(clipID) {
             games[targetIdx].replayIDs.append(clipID)
         }
@@ -247,6 +248,38 @@ final class AppStore: ObservableObject {
             games[idx] = copy
             save()
         }
+    }
+
+    /// Swaps the ball colors of the first two players in a game, updates all shots in that game's clips,
+    /// locks the user's choice so future clips won't overwrite it, and marks clips for re-sync (#376).
+    func swapTwoPlayersBallColors(in gameID: UUID) {
+        guard let gIdx = games.firstIndex(where: { $0.id == gameID }),
+              games[gIdx].players.count >= 2 else { return }
+
+        let c0 = games[gIdx].players[0].ballColor
+        let c1 = games[gIdx].players[1].ballColor
+        games[gIdx].players[0].ballColor = c1
+        games[gIdx].players[1].ballColor = c0
+        games[gIdx].playersLockedByUser = true
+        games[gIdx].updatedAt = Date()
+
+        // Refresh player names on every clip's shot log in this game
+        let nameByColor: [BallColor: String] = Dictionary(
+            uniqueKeysWithValues: games[gIdx].players.map { ($0.ballColor, $0.playerName) }
+        )
+        for i in clips.indices where clips[i].gameID == gameID {
+            if var analysis = clips[i].analysis {
+                for sIdx in analysis.shots.indices {
+                    let col = analysis.shots[sIdx].ballColor
+                    if let updatedName = nameByColor[col] {
+                        analysis.shots[sIdx].playerName = updatedName
+                    }
+                }
+                clips[i].analysis = analysis
+            }
+            clips[i].needsSync = true
+        }
+        save()
     }
 
     func deleteGame(_ game: CroquetGame) {
@@ -562,6 +595,7 @@ final class AppStore: ObservableObject {
         }
         analysis.shots = PoisonCroquetRules.validateAndAnnotate(analysis.shots, initialGame: game(for: clips[cIdx].gameID))
         clips[cIdx].analysis = analysis
+        clips[cIdx].needsSync = true
         save()
     }
 
@@ -570,46 +604,49 @@ final class AppStore: ObservableObject {
         let wasEmptyRoster = updated.players.isEmpty
         let detected = result.detectedGameInfo
 
-        // Merge detected players (or fall back to unique ballColor/playerName pairs from shots)
-        var detectedPlayers = detected?.players ?? []
-        if detectedPlayers.isEmpty {
-            var seenColors: Set<BallColor> = []
-            for shot in result.shots where !seenColors.contains(shot.ballColor) {
-                seenColors.insert(shot.ballColor)
-                let cleanName = shot.playerName.caseInsensitiveCompare("YOU") == .orderedSame ? "Dave" : shot.playerName
-                detectedPlayers.append(DetectedPlayerInfo(
-                    playerName: cleanName.isEmpty ? shot.ballColor.displayName : cleanName,
-                    ballColor: shot.ballColor,
-                    teamName: nil,
-                    nextWicket: shot.clearedWickets.first,
-                    isPoison: shot.isPoisonBall
-                ))
+        // Respect manual edits / Swap Balls (#376): never overwrite player names or ball colors once Dave locked them
+        if updated.playersLockedByUser != true {
+            var detectedPlayers = detected?.players ?? []
+            if detectedPlayers.isEmpty {
+                var seenColors: Set<BallColor> = []
+                for shot in result.shots where !seenColors.contains(shot.ballColor) {
+                    seenColors.insert(shot.ballColor)
+                    let cleanName = shot.playerName.caseInsensitiveCompare("YOU") == .orderedSame ? "Dave" : shot.playerName
+                    if !cleanName.isEmpty && cleanName.caseInsensitiveCompare(shot.ballColor.displayName) != .orderedSame {
+                        detectedPlayers.append(DetectedPlayerInfo(
+                            playerName: cleanName,
+                            ballColor: shot.ballColor,
+                            teamName: nil,
+                            nextWicket: shot.clearedWickets.first,
+                            isPoison: shot.isPoisonBall
+                        ))
+                    }
+                }
             }
-        }
 
-        for dp in detectedPlayers {
-            if let existingIdx = updated.players.firstIndex(where: { $0.ballColor == dp.ballColor }) {
-                // Upgrade generic ball-color placeholder name if AI detected a real player name
-                let currentName = updated.players[existingIdx].playerName
-                if currentName.isEmpty || currentName.caseInsensitiveCompare(dp.ballColor.displayName) == .orderedSame {
-                    updated.players[existingIdx].playerName = dp.playerName
+            for dp in detectedPlayers {
+                if let existingIdx = updated.players.firstIndex(where: { $0.ballColor == dp.ballColor }) {
+                    let currentName = updated.players[existingIdx].playerName
+                    if currentName.isEmpty || currentName.caseInsensitiveCompare(dp.ballColor.displayName) == .orderedSame {
+                        updated.players[existingIdx].playerName = dp.playerName
+                    }
+                    if updated.players[existingIdx].teamName == nil, let team = dp.teamName {
+                        updated.players[existingIdx].teamName = team
+                    }
+                } else {
+                    var newPlayer = PlayerBall(
+                        playerName: dp.playerName,
+                        ballColor: dp.ballColor,
+                        teamName: dp.teamName
+                    )
+                    if let w = dp.nextWicket, w >= 1 {
+                        newPlayer.nextWicket = w
+                    }
+                    if let poison = dp.isPoison {
+                        newPlayer.isPoison = poison
+                    }
+                    updated.players.append(newPlayer)
                 }
-                if updated.players[existingIdx].teamName == nil, let team = dp.teamName {
-                    updated.players[existingIdx].teamName = team
-                }
-            } else {
-                var newPlayer = PlayerBall(
-                    playerName: dp.playerName,
-                    ballColor: dp.ballColor,
-                    teamName: dp.teamName
-                )
-                if let w = dp.nextWicket, w >= 1 {
-                    newPlayer.nextWicket = w
-                }
-                if let poison = dp.isPoison {
-                    newPlayer.isPoison = poison
-                }
-                updated.players.append(newPlayer)
             }
         }
 

@@ -379,49 +379,137 @@ enum OnDeviceHUDAnalyzer {
         return (hudEvents, visualMoments)
     }
 
-    // MARK: - Map Scoreboard OCR (`map_NN.jpg`)
+    // MARK: - Map Scoreboard OCR (`map_NN.jpg`) — Reads Actual Pixel Color Per Panel (Fixes #376)
 
     private static func parseMapPlayers(mapImageURLs: [URL]) -> [DetectedPlayerInfo] {
         for url in mapImageURLs.reversed() {
             guard let img = UIImage(contentsOfFile: url.path),
                   let cg = img.cgImage,
                   let roi = cropNormalized(cg, x: 0.0, y: 0.44, w: 1.0, h: 0.28) else { continue }
-            let text = recognizeText(roi, fast: false)
-            guard !text.isEmpty else { continue }
+
+            let observations = recognizeTextObservations(roi, fast: false)
+            guard !observations.isEmpty else { continue }
+
+            // Sort top-to-bottom (Vision y=1 is top, y=0 is bottom)
+            let sorted = observations.sorted { $0.boundingBox.midY > $1.boundingBox.midY }
 
             var players: [DetectedPlayerInfo] = []
+            var seenColors: Set<BallColor> = []
             var curColor: BallColor? = nil
             var curName: String = ""
 
-            for raw in text.components(separatedBy: .newlines) {
+            for obs in sorted {
+                guard let raw = obs.topCandidates(1).first?.string else { continue }
                 let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !line.isEmpty else { continue }
                 let up = line.uppercased()
 
+                // 1. Check if the text itself explicitly names a ball color
                 if let matchedColor = BallColor.allCases.first(where: { up == $0.rawValue.uppercased() || up.hasPrefix($0.rawValue.uppercased() + " ") }) {
                     curColor = matchedColor
-                } else if up.contains("WICKET") {
+                    continue
+                }
+
+                // 2. Sample the actual pixel color behind/beside this text box (never guess by list order!)
+                let boxColor = detectColorNearObservation(obs.boundingBox, in: roi)
+                if let boxColor {
+                    curColor = boxColor
+                }
+
+                if up.contains("WICKET") || up.contains("POISON") {
                     let (wk, _) = parseWicketAndDist(up)
-                    let color = curColor ?? (players.isEmpty ? .blue : .red)
-                    var name = curName.isEmpty ? color.displayName : curName
-                    if name.caseInsensitiveCompare("YOU") == .orderedSame { name = "Dave" }
+                    // Never guess color by position (#376): skip if color wasn't reliably read
+                    guard let color = curColor, !seenColors.contains(color) else {
+                        curName = ""
+                        curColor = nil
+                        continue
+                    }
+                    // Never fill in placeholder color/generic names (#186, #376)
+                    let trimmedName = curName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isPlaceholder = trimmedName.isEmpty
+                        || trimmedName.caseInsensitiveCompare("Player") == .orderedSame
+                        || BallColor.allCases.contains(where: { $0.rawValue.caseInsensitiveCompare(trimmedName) == .orderedSame })
+                    guard !isPlaceholder else {
+                        curName = ""
+                        curColor = nil
+                        continue
+                    }
+
+                    let finalName = trimmedName.caseInsensitiveCompare("YOU") == .orderedSame ? "Dave" : trimmedName
+                    seenColors.insert(color)
                     players.append(DetectedPlayerInfo(
-                        playerName: name,
+                        playerName: finalName,
                         ballColor: color,
                         teamName: nil,
                         nextWicket: wk,
                         isPoison: up.contains("POISON")
                     ))
                     curName = ""
-                } else if !["OPPONENT", "WAITING", "START", "HOME"].contains(where: { up.contains($0) }),
+                    curColor = nil
+                } else if !["OPPONENT", "WAITING", "START", "HOME", "SCORES", "PLAYERS"].contains(where: { up.contains($0) }),
                           line.count >= 2 && line.count <= 24 {
                     curName = line
+                    if let boxColor { curColor = boxColor }
                 }
             }
 
             if !players.isEmpty { return players }
         }
         return []
+    }
+
+    /// Samples pixels inside and immediately to the left of a Vision text bounding box to identify the ball/panel color.
+    private static func detectColorNearObservation(_ normBox: CGRect, in cg: CGImage) -> BallColor? {
+        // Vision boundingBox has origin at bottom-left; CGImage cropping has origin at top-left
+        let leftX = max(0.0, normBox.minX - 0.14)
+        let rightX = min(1.0, normBox.maxX + 0.04)
+        let topY = max(0.0, 1.0 - normBox.maxY - 0.03)
+        let bottomY = min(1.0, 1.0 - normBox.minY + 0.03)
+        let w = max(0.02, rightX - leftX)
+        let h = max(0.02, bottomY - topY)
+
+        guard let patch = cropNormalized(cg, x: leftX, y: topY, w: w, h: h),
+              let rgba = extractRGBA(patch) else { return nil }
+        let count = patch.width * patch.height
+        guard count > 0 else { return nil }
+
+        var redHits = 0, blueHits = 0, yellowHits = 0, greenHits = 0, orangeHits = 0
+        for i in stride(from: 0, to: count * 4, by: 4) {
+            let r = Int(rgba[i]), g = Int(rgba[i + 1]), b = Int(rgba[i + 2])
+            if r > 140 && (r - g) > 55 && (r - b) > 55 {
+                redHits += 1
+            } else if b > 140 && (b - r) > 50 && (b - g) > 15 {
+                blueHits += 1
+            } else if r > 180 && g > 155 && b < 80 {
+                yellowHits += 1
+            } else if g > 135 && (g - r) > 40 && (g - b) > 40 {
+                greenHits += 1
+            } else if r > 185 && g > 90 && g < 155 && b < 60 {
+                orangeHits += 1
+            }
+        }
+
+        let total = Double(count)
+        let candidates: [(BallColor, Double)] = [
+            (.red, Double(redHits) / total),
+            (.blue, Double(blueHits) / total),
+            (.yellow, Double(yellowHits) / total),
+            (.green, Double(greenHits) / total),
+            (.orange, Double(orangeHits) / total)
+        ]
+        if let best = candidates.max(by: { $0.1 < $1.1 }), best.1 > 0.06 {
+            return best.0
+        }
+        return nil
+    }
+
+    private static func recognizeTextObservations(_ cgImage: CGImage, fast: Bool) -> [VNRecognizedTextObservation] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = fast ? .fast : .accurate
+        request.usesLanguageCorrection = false
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        try? handler.perform([request])
+        return request.results ?? []
     }
 
     // MARK: - Apple Vision OCR & Pixel Helpers

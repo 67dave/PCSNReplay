@@ -90,6 +90,7 @@ struct CroquetGame: Codable, Identifiable, Hashable {
     var missingTurnsNote: String = ""
     var notes: String = ""
     var serverGameID: Int?
+    var playersLockedByUser: Bool?
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
     var replayIDs: [UUID] = []

@@ -125,14 +125,30 @@ struct GameDetailView: View {
                     }
                 }
                 Spacer()
-                Menu {
-                    Button("Mark Ongoing") {
-                        var copy = game; copy.status = .ongoing; store.updateGame(copy)
+                    if game.players.count == 2 {
+                        Button {
+                            store.swapTwoPlayersBallColors(in: gameID)
+                            showToast("Swapped ball colors & updated clip logs")
+                        } label: {
+                            Label("Swap Balls", systemImage: "arrow.left.arrow.right")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(PCSNTheme.gold.opacity(0.18))
+                                .foregroundStyle(PCSNTheme.gold)
+                                .overlay(Capsule().stroke(PCSNTheme.gold.opacity(0.45), lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
                     }
-                    Button("Mark Finished") {
-                        var copy = game; copy.status = .finished; store.updateGame(copy)
-                    }
-                } label: {
+
+                    Menu {
+                        Button("Mark Ongoing") {
+                            var copy = game; copy.status = .ongoing; store.updateGame(copy)
+                        }
+                        Button("Mark Finished") {
+                            var copy = game; copy.status = .finished; store.updateGame(copy)
+                        }
+                    } label: {
                     Text(game.status.rawValue.uppercased())
                         .font(.system(size: 10, weight: .black))
                         .tracking(0.8)

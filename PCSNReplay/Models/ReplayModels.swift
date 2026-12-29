@@ -210,9 +210,16 @@ struct ReplayClip: Codable, Identifiable, Hashable {
     var serverReplayID: Int?
     var serverGameID: Int?
     var serverAutoMatchNote: String?
+    var lastSyncedAt: Date?
+    var lastSyncedRawVideo: Bool?
+    var needsSync: Bool?
     var importedAt: Date = Date()
     var state: ReplayProcessingState = .imported
     var errorMessage: String?
     var artifacts: ProcessedMediaArtifacts?
     var analysis: ReplayAnalysisResult?
+
+    var isSyncedToCloud: Bool {
+        serverReplayID != nil && lastSyncedAt != nil && (needsSync != true)
+    }
 }

@@ -100,6 +100,59 @@ struct ReplayDetailView: View {
                                 Label("Move to Game", systemImage: "arrow.right.arrow.left")
                             }
 
+                            if store.hasBNSNConnection {
+                                Button {
+                                    Task {
+                                        do {
+                                            let msg = try await store.syncSingleClipToBNSN(clipID: clip.id, includeRawVideo: false)
+                                            withAnimation { copiedBanner = msg }
+                                        } catch {
+                                            withAnimation { copiedBanner = "Sync failed: \(error.localizedDescription)" }
+                                        }
+                                        try? await Task.sleep(for: .seconds(3))
+                                        withAnimation { copiedBanner = nil }
+                                    }
+                                } label: {
+                                    Label(clip.isSyncedToCloud ? "Re-Sync This Clip" : "Sync This Clip (Fast)", systemImage: "icloud.and.arrow.up")
+                                }
+
+                                Button {
+                                    Task {
+                                        do {
+                                            let msg = try await store.syncSingleClipToBNSN(clipID: clip.id, includeRawVideo: true)
+                                            withAnimation { copiedBanner = msg }
+                                        } catch {
+                                            withAnimation { copiedBanner = "Sync failed: \(error.localizedDescription)" }
+                                        }
+                                        try? await Task.sleep(for: .seconds(3))
+                                        withAnimation { copiedBanner = nil }
+                                    }
+                                } label: {
+                                    Label("Sync This Clip + Raw Video", systemImage: "video.badge.waveform")
+                                }
+
+                                if !store.availableChats.isEmpty {
+                                    Menu {
+                                        ForEach(store.availableChats, id: \.self) { chatName in
+                                            Button(chatName) {
+                                                Task {
+                                                    do {
+                                                        let msg = try await store.sendClipToChat(clipID: clip.id, chatName: chatName, note: "Sent from PCSN Studio iPhone app.")
+                                                        withAnimation { copiedBanner = msg }
+                                                    } catch {
+                                                        withAnimation { copiedBanner = "Send failed: \(error.localizedDescription)" }
+                                                    }
+                                                    try? await Task.sleep(for: .seconds(4))
+                                                    withAnimation { copiedBanner = nil }
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        Label("Send Clip to Chat", systemImage: "paperplane.fill")
+                                    }
+                                }
+                            }
+
                             if store.hasBNSNConnection && !store.pcsnBroadcasts.isEmpty {
                                 Menu {
                                     ForEach(store.pcsnBroadcasts) { bc in

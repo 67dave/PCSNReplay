@@ -278,24 +278,31 @@ struct GameDetailView: View {
             if store.hasBNSNConnection {
                 Menu {
                     Button {
-                        syncToCloud(includeRawVideos: false)
+                        syncToCloud(includeRawVideos: false, forceAll: false)
                     } label: {
-                        Label("Sync Game, Scans & Reports (Fast)", systemImage: "icloud.and.arrow.up")
+                        Label("Sync New / Changed Clips Only (Fast)", systemImage: "icloud.and.arrow.up")
                     }
                     Button {
-                        syncToCloud(includeRawVideos: true)
+                        syncToCloud(includeRawVideos: true, forceAll: false)
                     } label: {
-                        Label("Sync Everything + Raw Videos", systemImage: "video.badge.waveform")
+                        Label("Sync New Clips + Raw Videos", systemImage: "video.badge.waveform")
+                    }
+                    Divider()
+                    Button {
+                        syncToCloud(includeRawVideos: false, forceAll: true)
+                    } label: {
+                        Label("Force Re-Sync All Clips (No Videos)", systemImage: "arrow.clockwise.icloud")
                     }
                 } label: {
+                    let unsyncedCount = gameClips.filter { !$0.isSyncedToCloud }.count
                     HStack(spacing: 8) {
                         if isSyncingCloud {
                             ProgressView().tint(PCSNTheme.lime)
                         } else {
-                            Image(systemName: "icloud.and.arrow.up.fill")
+                            Image(systemName: unsyncedCount == 0 && !gameClips.isEmpty ? "checkmark.icloud.fill" : "icloud.and.arrow.up.fill")
                                 .foregroundStyle(PCSNTheme.lime)
                         }
-                        Text(isSyncingCloud ? "Syncing to bnsn.online…" : (game.serverGameID.map { "Sync to bnsn.online (Game #\($0))" } ?? "Sync Game to bnsn.online"))
+                        Text(syncBarTitle(game: game, unsyncedCount: unsyncedCount))
                             .font(.subheadline.bold())
                             .foregroundStyle(PCSNTheme.white)
                         Spacer()
@@ -321,19 +328,40 @@ struct GameDetailView: View {
         }
     }
 
-    private func syncToCloud(includeRawVideos: Bool) {
+    private func syncBarTitle(game: CroquetGame, unsyncedCount: Int) -> String {
+        if isSyncingCloud { return "Syncing to bnsn.online…" }
+        if !gameClips.isEmpty && unsyncedCount == 0 {
+            return game.serverGameID.map { "All Synced · Game #\($0)" } ?? "All Clips Synced"
+        }
+        if unsyncedCount > 0 {
+            return "Sync \(unsyncedCount) New Clip\(unsyncedCount == 1 ? "" : "s") to bnsn.online"
+        }
+        return game.serverGameID.map { "Sync to bnsn.online (Game #\($0))" } ?? "Sync Game to bnsn.online"
+    }
+
+    private func syncToCloud(includeRawVideos: Bool, forceAll: Bool) {
         exportError = nil
         isSyncingCloud = true
         Task {
             do {
-                let msg = try await store.syncGameToBNSN(gameID: gameID, includeRawVideos: includeRawVideos)
-                withAnimation { statusToast = msg }
-                try? await Task.sleep(for: .seconds(3))
-                withAnimation { statusToast = nil }
+                let msg = try await store.syncGameToBNSN(gameID: gameID, includeRawVideos: includeRawVideos, forceAll: forceAll)
+                showToast(msg)
             } catch {
                 exportError = error.localizedDescription
             }
             isSyncingCloud = false
+        }
+    }
+
+    private func syncSingleClip(_ clip: ReplayClip, includeRawVideo: Bool) {
+        exportError = nil
+        Task {
+            do {
+                let msg = try await store.syncSingleClipToBNSN(clipID: clip.id, includeRawVideo: includeRawVideo)
+                showToast(msg)
+            } catch {
+                exportError = error.localizedDescription
+            }
         }
     }
 
@@ -375,7 +403,12 @@ struct GameDetailView: View {
                         ReplayClipRow(
                             clip: clip,
                             progressText: store.progressByClip[clip.id],
+                            isSyncing: store.syncingClipIDs.contains(clip.id),
+                            canSyncToCloud: store.hasBNSNConnection,
                             otherGames: otherGames,
+                            onSyncClip: { includeVideo in
+                                syncSingleClip(clip, includeRawVideo: includeVideo)
+                            },
                             onMoveToGame: { target in
                                 store.moveClip(clip.id, to: target.id)
                                 showToast("Moved \(clip.label) to \(target.title)")
@@ -437,7 +470,10 @@ struct GameDetailView: View {
 private struct ReplayClipRow: View {
     let clip: ReplayClip
     let progressText: String?
+    let isSyncing: Bool
+    let canSyncToCloud: Bool
     let otherGames: [CroquetGame]
+    let onSyncClip: (Bool) -> Void
     let onMoveToGame: (CroquetGame) -> Void
     let onMoveToNewGame: () -> Void
     let onDelete: () -> Void
@@ -448,10 +484,49 @@ private struct ReplayClipRow: View {
                 Text(clip.label)
                     .font(.headline.bold())
                     .foregroundStyle(PCSNTheme.white)
+                if canSyncToCloud {
+                    if isSyncing {
+                        ProgressView().scaleEffect(0.7).tint(PCSNTheme.lime)
+                    } else if clip.isSyncedToCloud {
+                        Label(clip.lastSyncedRawVideo == true ? "SYNCED + VID" : "SYNCED", systemImage: "checkmark.icloud.fill")
+                            .font(.system(size: 9, weight: .black))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(PCSNTheme.lime.opacity(0.15))
+                            .foregroundStyle(PCSNTheme.lime)
+                            .clipShape(Capsule())
+                    } else {
+                        Button {
+                            onSyncClip(false)
+                        } label: {
+                            Label("SYNC", systemImage: "icloud.and.arrow.up")
+                                .font(.system(size: 9, weight: .black))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(PCSNTheme.gold.opacity(0.22))
+                                .foregroundStyle(PCSNTheme.gold)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 Spacer()
                 statusBadge
 
                 Menu {
+                    if canSyncToCloud {
+                        Button {
+                            onSyncClip(false)
+                        } label: {
+                            Label("Sync This Clip (Fast)", systemImage: "icloud.and.arrow.up")
+                        }
+                        Button {
+                            onSyncClip(true)
+                        } label: {
+                            Label("Sync This Clip + Raw Video", systemImage: "video.badge.waveform")
+                        }
+                        Divider()
+                    }
                     Menu {
                         ForEach(otherGames) { target in
                             Button {

@@ -56,8 +56,16 @@ final class AppStore: ObservableObject {
     @Published var bnsnAPIKey: String {
         didSet { UserDefaults.standard.set(bnsnAPIKey, forKey: "pcsn_bnsn_api_key") }
     }
+    @Published var autoSyncToBNSN: Bool {
+        didSet { UserDefaults.standard.set(autoSyncToBNSN, forKey: "pcsn_auto_sync_bnsn") }
+    }
+    @Published var autoSyncIncludeVideo: Bool {
+        didSet { UserDefaults.standard.set(autoSyncIncludeVideo, forKey: "pcsn_auto_sync_video") }
+    }
     @Published var pcsnBroadcasts: [BNSNBroadcastSummary] = []
     @Published var pcsnCloudGames: [BNSNPCSNGame] = []
+    @Published var availableChats: [String] = []
+    @Published var syncingClipIDs: Set<UUID> = []
     @Published var isLoadingBroadcasts: Bool = false
     @Published var cloudError: String?
 
@@ -111,6 +119,8 @@ final class AppStore: ObservableObject {
         self.maxZipPartMB = UserDefaults.standard.object(forKey: "pcsn_max_zip_mb") as? Int ?? 400
         self.bnsnBaseURL = UserDefaults.standard.string(forKey: "pcsn_bnsn_base_url") ?? "https://bnsn.online"
         self.bnsnAPIKey = UserDefaults.standard.string(forKey: "pcsn_bnsn_api_key") ?? ""
+        self.autoSyncToBNSN = UserDefaults.standard.object(forKey: "pcsn_auto_sync_bnsn") as? Bool ?? false
+        self.autoSyncIncludeVideo = UserDefaults.standard.object(forKey: "pcsn_auto_sync_video") as? Bool ?? false
         Task { await loadAsync() }
     }
 
@@ -437,6 +447,7 @@ final class AppStore: ObservableObject {
                     )
                     clips[freshIdx].analysis = result
                     clips[freshIdx].state = .complete
+                    clips[freshIdx].needsSync = true
                     progressByClip[clipID] = nil
 
                     if let gIdx = games.firstIndex(where: { $0.id == parentGame.id }) {
@@ -445,6 +456,11 @@ final class AppStore: ObservableObject {
                         games[gIdx] = updatedGame
                     }
                     save()
+
+                    // Optional automatic per-clip sync right after on-device processing finishes
+                    if autoSyncToBNSN && hasBNSNConnection {
+                        _ = try? await syncSingleClipToBNSN(clipID: clipID, includeRawVideo: autoSyncIncludeVideo)
+                    }
                 } else {
                     clips[freshIdx].state = .videoReady
                     progressByClip[clipID] = nil
@@ -766,14 +782,116 @@ final class AppStore: ObservableObject {
             if let gamesList = try? await bnsnCloudService.fetchPCSNGames() {
                 pcsnCloudGames = gamesList
             }
+            if let chats = try? await bnsnCloudService.fetchChatNames() {
+                availableChats = chats
+            }
         } catch {
             cloudError = error.localizedDescription
         }
         isLoadingBroadcasts = false
     }
 
-    /// Syncs a local Game and all its Replays (+ scans, optionally raw videos) to `bnsn.online` (Website v0.217).
-    func syncGameToBNSN(gameID: UUID, includeRawVideos: Bool = false) async throws -> String {
+    /// Syncs ONLY a single replay clip (+ ensures its parent game exists) to `bnsn.online` without re-uploading other clips.
+    @discardableResult
+    func syncSingleClipToBNSN(clipID: UUID, includeRawVideo: Bool = false) async throws -> String {
+        guard let cIdx = clips.firstIndex(where: { $0.id == clipID }),
+              let gIdx = games.firstIndex(where: { $0.id == clips[cIdx].gameID }) else {
+            throw BNSNCloudService.CloudError.invalidPayload("Clip or game not found")
+        }
+
+        syncingClipIDs.insert(clipID)
+        defer { syncingClipIDs.remove(clipID) }
+
+        // Ensure parent game exists on bnsn.online (idempotent via local_id)
+        let serverGameID: Int
+        if let existingGID = games[gIdx].serverGameID {
+            serverGameID = existingGID
+        } else {
+            let cloudGame = try await bnsnCloudService.upsertPCSNGame(games[gIdx])
+            games[gIdx].serverGameID = cloudGame.id
+            serverGameID = cloudGame.id
+        }
+
+        if let turnColor = games[gIdx].currentTurnColor {
+            try? await bnsnCloudService.savePCSNGameJSON(
+                serverGameID: serverGameID,
+                content: ["turn": turnColor.rawValue]
+            )
+        }
+
+        let orderedClips = Array(clips(for: games[gIdx].id).reversed())
+        let clipOrder = (orderedClips.firstIndex(where: { $0.id == clipID }) ?? 0) + 1
+        let clip = clips[cIdx]
+
+        // Per Website #195: only pass explicit game on initial creation or if clip was moved locally
+        let shouldSendGame = (clip.serverReplayID == nil) || (clip.serverGameID != serverGameID)
+        let cloudReplay = try await bnsnCloudService.upsertPCSNReplay(
+            clip: clip,
+            game: games[gIdx],
+            explicitServerGameID: shouldSendGame ? serverGameID : nil
+        )
+        if shouldSendGame, clip.serverReplayID != nil, cloudReplay.gameID != serverGameID {
+            try? await bnsnCloudService.patchReplayGame(serverReplayID: cloudReplay.id, serverGameID: serverGameID)
+        }
+
+        // Save versioned /save JSON (Website v0.225 fields)
+        if let shotsDict = BNSNCloudService.buildShotsJSONObject(game: games[gIdx], clip: clip, clipOrder: clipOrder) {
+            try? await bnsnCloudService.savePCSNReplayJSON(serverReplayID: cloudReplay.id, content: shotsDict)
+        }
+
+        // Upload scan files + optional raw video (skip raw video if already uploaded!)
+        var files: [(name: String, data: Data, mimeType: String)] = []
+        if let md = PCSNPrepFormatter.markdownReport(game: games[gIdx], clip: clip).data(using: .utf8) {
+            files.append(("report.md", md, "text/markdown"))
+        }
+        if let shotsData = BNSNCloudService.buildShotsJSONData(game: games[gIdx], clip: clip, clipOrder: clipOrder) {
+            files.append(("shots.json", shotsData, "application/json"))
+        }
+        let artDir = artifactsURL(for: clip)
+        if let items = try? FileManager.default.contentsOfDirectory(at: artDir, includingPropertiesForKeys: nil) {
+            for file in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let ext = file.pathExtension.lowercased()
+                guard ["jpg", "jpeg", "png", "csv", "json"].contains(ext),
+                      let data = try? Data(contentsOf: file) else { continue }
+                let mime = (ext == "jpg" || ext == "jpeg") ? "image/jpeg" : (ext == "png" ? "image/png" : "text/plain")
+                files.append((file.lastPathComponent, data, mime))
+            }
+        }
+
+        let uploadingVideoNow = includeRawVideo && (clip.lastSyncedRawVideo != true)
+        if uploadingVideoNow {
+            let vidURL = videoURL(for: clip)
+            if let vidData = try? Data(contentsOf: vidURL) {
+                let ext = vidURL.pathExtension.isEmpty ? "mp4" : vidURL.pathExtension
+                let safeName = ZipPackager.sanitizeFilename(clip.label) + ".\(ext)"
+                files.append((safeName, vidData, ext.lowercased() == "mov" ? "video/quicktime" : "video/mp4"))
+            }
+        }
+
+        if !files.isEmpty {
+            try await bnsnCloudService.uploadPCSNReplayFiles(
+                serverReplayID: cloudReplay.id,
+                note: "iPhone PCSN Studio: \(clip.label)",
+                files: files
+            )
+        }
+
+        if let freshIdx = clips.firstIndex(where: { $0.id == clipID }) {
+            clips[freshIdx].serverReplayID = cloudReplay.id
+            clips[freshIdx].serverGameID = cloudReplay.gameID ?? serverGameID
+            clips[freshIdx].serverAutoMatchNote = cloudReplay.autoMatch?.why
+            clips[freshIdx].lastSyncedAt = Date()
+            clips[freshIdx].needsSync = false
+            if uploadingVideoNow {
+                clips[freshIdx].lastSyncedRawVideo = true
+            }
+        }
+        save()
+        return "Synced \(clip.label) → R\(cloudReplay.id) (Game #\(serverGameID))."
+    }
+
+    /// Smart incremental game sync: ONLY uploads unsynced or changed clips unless `forceAll` is true!
+    func syncGameToBNSN(gameID: UUID, includeRawVideos: Bool = false, forceAll: Bool = false) async throws -> String {
         guard let gIdx = games.firstIndex(where: { $0.id == gameID }) else {
             throw BNSNCloudService.CloudError.invalidPayload("Game not found")
         }
@@ -781,7 +899,6 @@ final class AppStore: ObservableObject {
         games[gIdx].serverGameID = cloudGame.id
         save()
 
-        // Save whose turn is next in the game's /save file (per Website v0.225 #234)
         if let turnColor = games[gIdx].currentTurnColor {
             try? await bnsnCloudService.savePCSNGameJSON(
                 serverGameID: cloudGame.id,
@@ -789,64 +906,44 @@ final class AppStore: ObservableObject {
             )
         }
 
-        let gameClips = Array(clips(for: gameID).reversed())
-        var syncedCount = 0
-        for (idx, clip) in gameClips.enumerated() {
-            let clipOrder = idx + 1
-            let cloudReplay = try await bnsnCloudService.upsertPCSNReplay(
-                clip: clip,
-                game: games[gIdx],
-                explicitServerGameID: cloudGame.id
-            )
-            if let cIdx = clips.firstIndex(where: { $0.id == clip.id }) {
-                clips[cIdx].serverReplayID = cloudReplay.id
-                clips[cIdx].serverGameID = cloudReplay.gameID ?? cloudGame.id
-                clips[cIdx].serverAutoMatchNote = cloudReplay.autoMatch?.why
-            }
-
-            // Save versioned /save JSON on the replay (per Website v0.225 #234)
-            if let shotsDict = BNSNCloudService.buildShotsJSONObject(game: games[gIdx], clip: clip, clipOrder: clipOrder) {
-                try? await bnsnCloudService.savePCSNReplayJSON(serverReplayID: cloudReplay.id, content: shotsDict)
-            }
-
-            // Gather scan files (report.md, shots.json, sounds.csv, contact sheets) + optional raw video
-            var files: [(name: String, data: Data, mimeType: String)] = []
-            if let md = PCSNPrepFormatter.markdownReport(game: games[gIdx], clip: clip).data(using: .utf8) {
-                files.append(("report.md", md, "text/markdown"))
-            }
-            if let shotsData = BNSNCloudService.buildShotsJSONData(game: games[gIdx], clip: clip, clipOrder: clipOrder) {
-                files.append(("shots.json", shotsData, "application/json"))
-            }
-            let artDir = artifactsURL(for: clip)
-            if let items = try? FileManager.default.contentsOfDirectory(at: artDir, includingPropertiesForKeys: nil) {
-                for file in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                    let ext = file.pathExtension.lowercased()
-                    guard ["jpg", "jpeg", "png", "csv", "json"].contains(ext),
-                          let data = try? Data(contentsOf: file) else { continue }
-                    let mime = (ext == "jpg" || ext == "jpeg") ? "image/jpeg" : (ext == "png" ? "image/png" : "text/plain")
-                    files.append((file.lastPathComponent, data, mime))
-                }
-            }
-            if includeRawVideos {
-                let vidURL = videoURL(for: clip)
-                if let vidData = try? Data(contentsOf: vidURL) {
-                    let ext = vidURL.pathExtension.isEmpty ? "mp4" : vidURL.pathExtension
-                    let safeName = ZipPackager.sanitizeFilename(clip.label) + ".\(ext)"
-                    files.append((safeName, vidData, ext.lowercased() == "mov" ? "video/quicktime" : "video/mp4"))
-                }
-            }
-            if !files.isEmpty {
-                try await bnsnCloudService.uploadPCSNReplayFiles(
-                    serverReplayID: cloudReplay.id,
-                    note: "iPhone PCSN Studio: \(clip.label)",
-                    files: files
-                )
-            }
-            syncedCount += 1
+        let allClips = Array(clips(for: gameID).reversed())
+        let toSync = allClips.filter { clip in
+            if forceAll { return true }
+            if !clip.isSyncedToCloud { return true }
+            if includeRawVideos && clip.lastSyncedRawVideo != true { return true }
+            return false
         }
-        save()
+
+        if toSync.isEmpty {
+            await refreshPCSNBroadcasts()
+            return "All \(allClips.count) clip\(allClips.count == 1 ? "" : "s") already synced to Game #\(cloudGame.id)."
+        }
+
+        for clip in toSync {
+            _ = try await syncSingleClipToBNSN(clipID: clip.id, includeRawVideo: includeRawVideos)
+        }
         await refreshPCSNBroadcasts()
-        return "Synced to bnsn.online Game #\(cloudGame.id) (\(syncedCount) replay\(syncedCount == 1 ? "" : "s"))."
+        let skipped = allClips.count - toSync.count
+        let skipNote = skipped > 0 ? " (\(skipped) already up to date)" : ""
+        return "Synced \(toSync.count) clip\(toSync.count == 1 ? "" : "s") to Game #\(cloudGame.id)\(skipNote)."
+    }
+
+    /// Syncs a clip first (per Website #197), then sends a handoff message to the chosen chat on `bnsn.online`.
+    func sendClipToChat(clipID: UUID, chatName: String, note: String) async throws -> String {
+        _ = try await syncSingleClipToBNSN(clipID: clipID, includeRawVideo: false)
+        guard let clip = clips.first(where: { $0.id == clipID }),
+              let rid = clip.serverReplayID else {
+            throw BNSNCloudService.CloudError.invalidPayload("Could not sync clip before sending to chat.")
+        }
+        let gameTitle = game(for: clip.gameID)?.title ?? "PCSN Match"
+        let num = try await bnsnCloudService.sendToChat(
+            to: chatName,
+            message: note,
+            subject: "\(gameTitle) — \(clip.label)",
+            pcsnReplayID: rid,
+            pcsnGameID: clip.serverGameID
+        )
+        return "Sent #\(num) to \(chatName). Open \(chatName) and say \"check your inbox\"."
     }
 
     func fetchBroadcastDetail(id: Int) async throws -> BNSNBroadcastDetail {

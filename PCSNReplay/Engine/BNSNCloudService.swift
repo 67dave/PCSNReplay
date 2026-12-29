@@ -220,6 +220,63 @@ struct BNSNCloudService {
         return list.compactMap { parsePCSNGame($0) }
     }
 
+    /// Fetches available board chat names (`GET /bnadmin/api/chats`, Website v0.219+).
+    func fetchChatNames() async throws -> [String] {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        let data = try await get(urlString: "\(cleanBase)/bnadmin/api/chats")
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let chats = root["chats"] as? [String] else {
+            throw CloudError.invalidPayload("Expected chats list")
+        }
+        return chats
+    }
+
+    /// Sends a synced PCSN replay or game to a board chat (`POST /bnadmin/api/handoffs`, Website v0.219+).
+    func sendToChat(
+        to chatName: String,
+        message: String,
+        subject: String? = nil,
+        pcsnReplayID: Int? = nil,
+        pcsnGameID: Int? = nil
+    ) async throws -> Int {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        var body: [String: Any] = ["to": [chatName]]
+        if !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["message"] = message
+        }
+        if let subject, !subject.isEmpty { body["subject"] = subject }
+        if let rid = pcsnReplayID { body["pcsn_replay"] = rid }
+        if let gid = pcsnGameID { body["pcsn_game"] = gid }
+
+        let data = try await postJSON(urlString: "\(cleanBase)/bnadmin/api/handoffs", body: body)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let number = intVal(root["number"]) else {
+            throw CloudError.invalidPayload("Expected handoff number")
+        }
+        return number
+    }
+
+    /// Moves an existing replay to another game on `bnsn.online` (`PATCH /bnadmin/api/pcsn/replays/<id>`, per #195).
+    func patchReplayGame(serverReplayID: Int, serverGameID: Int?) async throws {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        let urlStr = "\(cleanBase)/bnadmin/api/pcsn/replays/\(serverReplayID)"
+        guard let url = URL(string: urlStr) else { throw CloudError.invalidURL(urlStr) }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "PATCH"
+        req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 30
+        let payload: [String: Any] = ["game": serverGameID ?? "none"]
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw CloudError.httpError(code, parseErrorMessage(data))
+        }
+    }
+
     /// Creates or idempotently fetches a PCSN game on `bnsn.online` using `local_id` UUID.
     func upsertPCSNGame(_ game: CroquetGame) async throws -> BNSNPCSNGame {
         guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }

@@ -40,10 +40,17 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(cloudTestSuccess ? .green : .orange)
                     }
+
+                    if store.hasBNSNConnection {
+                        Toggle("Auto-Sync New Clips After Scan", isOn: $store.autoSyncToBNSN)
+                        if store.autoSyncToBNSN {
+                            Toggle("Include Raw Video on Auto-Sync", isOn: $store.autoSyncIncludeVideo)
+                        }
+                    }
                 } header: {
                     Text("BNSN Cloud (bnsn.online)")
                 } footer: {
-                    Text("Connects to the same bnsn.online cloud files and PCSN broadcasts as BNSN Studio on your Mac.")
+                    Text("Connects to the same bnsn.online cloud files and PCSN broadcasts as BNSN Studio on your Mac. Sync is incremental—only new or changed clips upload.")
                 }
 
                 Section {

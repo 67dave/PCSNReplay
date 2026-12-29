@@ -152,6 +152,62 @@ struct PCSNOnAirPill: View {
     }
 }
 
+/// Prominent app version badge shown on the title masthead and splash screen.
+struct AppVersionPill: View {
+    var accent: Color = PCSNTheme.lime
+
+    var body: some View {
+        Text(PCSNTheme.appVersionFull)
+            .font(.system(size: 11, weight: .black, design: .monospaced))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(PCSNTheme.navyDeep.opacity(0.9))
+            .foregroundStyle(accent)
+            .overlay(Capsule().stroke(accent.opacity(0.55), lineWidth: 1.2))
+            .clipShape(Capsule())
+    }
+}
+
+/// Top-of-page network switcher allowing instant toggle between PCSN (Poison Croquet) and BNSN (Clash of Clans).
+struct NetworkSwitcherBar: View {
+    @Binding var selected: StudioNetwork
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(StudioNetwork.allCases) { net in
+                let isSelected = (selected == net)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        selected = net
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: net == .pcsn ? "sportscourt.fill" : "shield.lefthalf.filled")
+                            .font(.caption.bold())
+                        Text(net.rawValue)
+                            .font(.system(size: 13, weight: .black))
+                            .italic()
+                            .tracking(1.0)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(isSelected ? net.accentColor : Color.clear)
+                    .foregroundStyle(isSelected ? PCSNTheme.navy : PCSNTheme.ice.opacity(0.85))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(PCSNTheme.panel.opacity(0.9))
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(selected.accentColor.opacity(0.4), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+    }
+}
+
 /// Broadcast-grade hero masthead for the home screen.
 struct PCSNHeroMasthead: View {
     let gameCount: Int
@@ -163,7 +219,10 @@ struct PCSNHeroMasthead: View {
             HStack(alignment: .center) {
                 PCSNLogoMark(compact: false)
                 Spacer()
-                PCSNOnAirPill(label: "LIVE")
+                VStack(alignment: .trailing, spacing: 5) {
+                    AppVersionPill(accent: PCSNTheme.lime)
+                    PCSNOnAirPill(label: "LIVE")
+                }
             }
 
             // Diagonal sports broadcast divider bar

@@ -109,3 +109,27 @@ struct BNSNPCSNGame: Identifiable, Hashable {
     let replays: [BNSNPCSNReplay]
     let files: [BNSNCloudFile]
 }
+
+// MARK: - BNSN (Clash of Clans) Replay Center Models (`GET /bnadmin/api/replays`)
+
+struct BNSNClashReplay: Identifiable, Hashable {
+    let id: Int
+    let title: String
+    let playerName: String?
+    let playerTag: String?
+    let clanName: String?
+    let clanTag: String?
+    let notes: String?
+    let status: String
+    let broadcastPermission: Bool?
+    let submittedAt: String?
+    let fileName: String?
+    let bytes: Int?
+    let analysisState: String? // waiting, running, draft, failed, removed, or nil
+
+    var formattedSize: String {
+        guard let bytes, bytes > 0 else { return "" }
+        let mb = Double(bytes) / (1024.0 * 1024.0)
+        return mb >= 1.0 ? String(format: "%.1f MB", mb) : "\(max(1, bytes / 1024)) KB"
+    }
+}

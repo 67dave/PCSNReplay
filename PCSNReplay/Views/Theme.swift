@@ -35,6 +35,38 @@ enum PCSNTheme {
     )
 
     static let trademarkLine = "Poison Croquet® is a registered trademark of VR Pro Video LLC. Used with permission."
+
+    static var appVersionShort: String {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
+        return "v\(ver)"
+    }
+
+    static var appVersionFull: String {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "2"
+        return "v\(ver) (b\(build))"
+    }
+}
+
+enum StudioNetwork: String, CaseIterable, Identifiable {
+    case pcsn = "PCSN"
+    case bnsn = "BNSN"
+
+    var id: String { rawValue }
+
+    var subtitle: String {
+        switch self {
+        case .pcsn: return "POISON CROQUET® SPORTS NETWORK"
+        case .bnsn: return "BASH NATION SPORTS NETWORK"
+        }
+    }
+
+    var accentColor: Color {
+        switch self {
+        case .pcsn: return PCSNTheme.lime
+        case .bnsn: return PCSNTheme.gold
+        }
+    }
 }
 
 struct PCSNCardModifier: ViewModifier {

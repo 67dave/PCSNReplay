@@ -20,6 +20,8 @@ struct GamesListView: View {
 
                 ScrollView {
                     VStack(spacing: 16) {
+                        NetworkSwitcherBar(selected: $store.activeNetwork)
+
                         PCSNHeroMasthead(
                             gameCount: store.games.count,
                             clipCount: store.clips.count,

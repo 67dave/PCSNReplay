@@ -220,6 +220,57 @@ struct BNSNCloudService {
         return list.compactMap { parsePCSNGame($0) }
     }
 
+    /// Fetches BNSN (Clash of Clans) Replay Center submissions (`GET /bnadmin/api/replays`).
+    func fetchClashReplays() async throws -> [BNSNClashReplay] {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        let data = try await get(urlString: "\(cleanBase)/bnadmin/api/replays")
+        let root = try JSONSerialization.jsonObject(with: data)
+        let list: [[String: Any]]
+        if let arr = root as? [[String: Any]] {
+            list = arr
+        } else if let dict = root as? [String: Any], let arr = dict["replays"] as? [[String: Any]] {
+            list = arr
+        } else {
+            throw CloudError.invalidPayload("Expected BNSN replays list")
+        }
+        return list.compactMap { parseClashReplay($0) }
+    }
+
+    /// Streams & caches a BNSN Replay Center video (`GET /bnadmin/api/replays/<id>/video`).
+    func downloadClashReplayVideo(_ replay: BNSNClashReplay, toCacheDir cacheDir: URL) async throws -> URL {
+        let ext = replay.fileName.flatMap { URL(fileURLWithPath: $0).pathExtension }.flatMap { $0.isEmpty ? nil : $0 } ?? "mp4"
+        let cloudFile = BNSNCloudFile(
+            name: "BNSN_Replay_\(replay.id).\(ext)",
+            url: "/bnadmin/api/replays/\(replay.id)/video",
+            sizeBytes: replay.bytes,
+            note: replay.title,
+            sha256: nil,
+            contentType: nil
+        )
+        return try await downloadFile(cloudFile, toCacheDir: cacheDir)
+    }
+
+    private func parseClashReplay(_ dict: [String: Any]) -> BNSNClashReplay? {
+        guard let id = intVal(dict["id"]) else { return nil }
+        let title = stringVal(dict["title"]) ?? "Replay #\(id)"
+        let perm = dict["broadcast_permission"] as? Bool
+        return BNSNClashReplay(
+            id: id,
+            title: title,
+            playerName: stringVal(dict["player_name"]),
+            playerTag: stringVal(dict["player_tag"]),
+            clanName: stringVal(dict["clan_name"]),
+            clanTag: stringVal(dict["clan_tag"]),
+            notes: stringVal(dict["notes"]),
+            status: stringVal(dict["status"]) ?? "New",
+            broadcastPermission: perm,
+            submittedAt: stringVal(dict["submitted_at"]),
+            fileName: stringVal(dict["file_name"]),
+            bytes: intVal(dict["bytes"]),
+            analysisState: stringVal(dict["analysis"])
+        )
+    }
+
     /// Fetches available board chat names (`GET /bnadmin/api/chats`, Website v0.219+).
     func fetchChatNames() async throws -> [String] {
         guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }

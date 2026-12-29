@@ -8,27 +8,34 @@ struct PCSNReplayApp: App {
         WindowGroup {
             ZStack {
                 if store.isLoaded {
-                    TabView {
-                        GamesListView()
-                            .tabItem {
-                                Label("Games", systemImage: "sportscourt.fill")
-                            }
+                    if store.activeNetwork == .pcsn {
+                        TabView {
+                            GamesListView()
+                                .tabItem {
+                                    Label("Games", systemImage: "sportscourt.fill")
+                                }
 
-                        PCSNBroadcastsView()
-                            .tabItem {
-                                Label("PCSN Cloud", systemImage: "icloud.and.arrow.down.fill")
-                            }
+                            PCSNBroadcastsView()
+                                .tabItem {
+                                    Label("PCSN Cloud", systemImage: "icloud.and.arrow.down.fill")
+                                }
+                        }
+                        .tint(PCSNTheme.lime)
+                        .transition(.opacity)
+                    } else {
+                        BNSNHubView()
+                            .tint(PCSNTheme.gold)
+                            .transition(.opacity)
                     }
-                    .transition(.opacity)
                 } else {
                     PCSNLoadingSplashView()
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.28), value: store.isLoaded)
+            .animation(.easeOut(duration: 0.25), value: store.isLoaded)
+            .animation(.easeInOut(duration: 0.2), value: store.activeNetwork)
             .environmentObject(store)
             .preferredColorScheme(.dark)
-            .tint(PCSNTheme.lime)
         }
     }
 }
@@ -46,11 +53,13 @@ private struct PCSNLoadingSplashView: View {
                     .scaleEffect(glowPulse ? 1.04 : 0.98)
                     .shadow(color: PCSNTheme.lime.opacity(glowPulse ? 0.45 : 0.18), radius: 18)
 
+                AppVersionPill(accent: PCSNTheme.lime)
+
                 VStack(spacing: 8) {
                     ProgressView()
                         .tint(PCSNTheme.lime)
                         .scaleEffect(1.1)
-                    Text("INITIALIZING PCSN STUDIO…")
+                    Text("INITIALIZING STUDIO…")
                         .font(.system(size: 11, weight: .black))
                         .tracking(1.6)
                         .foregroundStyle(PCSNTheme.ice.opacity(0.85))

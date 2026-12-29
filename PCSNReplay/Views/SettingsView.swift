@@ -109,7 +109,9 @@ struct SettingsView: View {
                     LabeledContent("Outro", value: "3.8s Registered")
                 }
 
-                Section {
+                Section("About") {
+                    LabeledContent("App Version", value: PCSNTheme.appVersionFull)
+                    LabeledContent("Scanner", value: "iOS-1.1.1 (Zero AI)")
                     Text(PCSNTheme.trademarkLine)
                         .font(.caption)
                         .foregroundStyle(.secondary)

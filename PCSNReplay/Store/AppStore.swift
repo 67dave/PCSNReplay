@@ -62,8 +62,13 @@ final class AppStore: ObservableObject {
     @Published var autoSyncIncludeVideo: Bool {
         didSet { UserDefaults.standard.set(autoSyncIncludeVideo, forKey: "pcsn_auto_sync_video") }
     }
+    @Published var activeNetwork: StudioNetwork = .pcsn
     @Published var pcsnBroadcasts: [BNSNBroadcastSummary] = []
     @Published var pcsnCloudGames: [BNSNPCSNGame] = []
+    @Published var bnsnBroadcasts: [BNSNBroadcastSummary] = []
+    @Published var bnsnClashReplays: [BNSNClashReplay] = []
+    @Published var isLoadingBNSN: Bool = false
+    @Published var bnsnError: String?
     @Published var availableChats: [String] = []
     @Published var syncingClipIDs: Set<UUID> = []
     @Published var isLoadingBroadcasts: Bool = false
@@ -990,6 +995,31 @@ final class AppStore: ObservableObject {
     func downloadCloudFile(_ file: BNSNCloudFile) async throws -> URL {
         let cacheDir = rootDirectory.appendingPathComponent("bnsn_cache", isDirectory: true)
         return try await bnsnCloudService.downloadFile(file, toCacheDir: cacheDir)
+    }
+
+    func refreshBNSNData() async {
+        guard hasBNSNConnection else {
+            bnsnBroadcasts = []
+            bnsnClashReplays = []
+            bnsnError = nil
+            return
+        }
+        isLoadingBNSN = true
+        bnsnError = nil
+        do {
+            async let replaysTask = bnsnCloudService.fetchClashReplays()
+            async let broadcastsTask = bnsnCloudService.fetchBroadcasts(network: "BNSN")
+            bnsnClashReplays = try await replaysTask
+            bnsnBroadcasts = (try? await broadcastsTask) ?? []
+        } catch {
+            bnsnError = error.localizedDescription
+        }
+        isLoadingBNSN = false
+    }
+
+    func downloadClashReplayVideo(_ replay: BNSNClashReplay) async throws -> URL {
+        let cacheDir = rootDirectory.appendingPathComponent("bnsn_replays_cache", isDirectory: true)
+        return try await bnsnCloudService.downloadClashReplayVideo(replay, toCacheDir: cacheDir)
     }
 
     /// Uploads a clip's on-device scan bundle (`draft-log.md`, `sounds.csv`, contact sheets) to a PCSN Broadcast on `bnsn.online`.

@@ -109,6 +109,43 @@ struct CroquetGame: Codable, Identifiable, Hashable {
         players.first { $0.ballColor == color }
     }
 
+    /// Formats a default game title using the date and opponent name(s), e.g. `"Dec 29 · vs Mary"`.
+    static func defaultTitle(players: [PlayerBall], date: Date = Date()) -> String {
+        let df = DateFormatter()
+        df.dateFormat = "MMM d"
+        let dateStr = df.string(from: date)
+
+        let cleanNames = players
+            .sorted { $0.ballColor.orderIndex < $1.ballColor.orderIndex }
+            .map { $0.playerName.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        guard !cleanNames.isEmpty else {
+            return "\(dateStr) · New Match"
+        }
+
+        let selfNames: Set<String> = ["dave", "david", "you"]
+        let opponents = cleanNames.filter { !selfNames.contains($0.lowercased()) }
+
+        if opponents.isEmpty {
+            return "\(dateStr) · \(cleanNames[0]) Solo"
+        } else if opponents.count == 1 {
+            return "\(dateStr) · vs \(opponents[0])"
+        } else if opponents.count == 2 {
+            return "\(dateStr) · vs \(opponents[0]) & \(opponents[1])"
+        } else {
+            return "\(dateStr) · vs \(opponents[0]), \(opponents[1]) +\(opponents.count - 2)"
+        }
+    }
+
+    static func isPlaceholderTitle(_ title: String) -> Bool {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty
+            || t == "New Match (Auto-Detect)"
+            || t == "Poison Croquet Match"
+            || t.hasSuffix("· New Match")
+    }
+
     /// Compact context block for AI analysis & chat export packets.
     func contextSummary() -> String {
         var lines: [String] = []

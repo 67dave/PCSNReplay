@@ -276,4 +276,27 @@ final class PCSNReplayTests: XCTestCase {
         let players = facts["players"] as? [[String: Any]]
         XCTAssertEqual(players?.first?["next"] as? String, "8")
     }
+
+    func testDefaultGameTitleUsesDateAndOpponent() {
+        var comps = DateComponents()
+        comps.year = 2026; comps.month = 12; comps.day = 29; comps.hour = 12
+        let date = Calendar.current.date(from: comps) ?? Date()
+
+        let oneVsOne = [
+            PlayerBall(playerName: "Dave", ballColor: .blue),
+            PlayerBall(playerName: "Mary", ballColor: .red)
+        ]
+        XCTAssertEqual(CroquetGame.defaultTitle(players: oneVsOne, date: date), "Dec 29 · vs Mary")
+
+        let multi = [
+            PlayerBall(playerName: "Dave", ballColor: .blue),
+            PlayerBall(playerName: "Mary", ballColor: .red),
+            PlayerBall(playerName: "Bob", ballColor: .black)
+        ]
+        XCTAssertEqual(CroquetGame.defaultTitle(players: multi, date: date), "Dec 29 · vs Mary & Bob")
+
+        let empty = CroquetGame.defaultTitle(players: [], date: date)
+        XCTAssertEqual(empty, "Dec 29 · New Match")
+        XCTAssertTrue(CroquetGame.isPlaceholderTitle(empty))
+    }
 }

@@ -235,13 +235,16 @@ final class AppStore: ObservableObject {
 
     @discardableResult
     func createQuickAutoDetectGame() -> CroquetGame {
+        let now = Date()
         let game = CroquetGame(
-            title: "New Match (Auto-Detect)",
+            title: CroquetGame.defaultTitle(players: [], date: now),
             format: .freeForAllOneBall,
             courseName: "Auto-Detect",
             isRated: false,
             status: .ongoing,
-            players: []
+            players: [],
+            createdAt: now,
+            updatedAt: now
         )
         addGame(game)
         return game
@@ -698,22 +701,23 @@ final class AppStore: ObservableObject {
             updated.courseName = course
         }
 
-        if wasEmptyRoster, let format = detected?.format {
-            updated.format = format
+        if wasEmptyRoster {
+            if let format = detected?.format {
+                updated.format = format
+            } else if updated.players.count == 2 {
+                updated.format = .headToHead
+            }
         }
 
         if wasEmptyRoster, let rated = detected?.isRated {
             updated.isRated = rated
         }
 
-        let isPlaceholderTitle = updated.title == "New Match (Auto-Detect)"
-            || updated.title == "Poison Croquet Match"
-            || updated.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if isPlaceholderTitle {
-            if let suggested = detected?.suggestedTitle, !suggested.isEmpty {
+        if CroquetGame.isPlaceholderTitle(updated.title) {
+            if !updated.players.isEmpty {
+                updated.title = CroquetGame.defaultTitle(players: updated.orderedPlayers, date: updated.createdAt)
+            } else if let suggested = detected?.suggestedTitle, !suggested.isEmpty {
                 updated.title = suggested
-            } else if !updated.players.isEmpty {
-                updated.title = updated.orderedPlayers.map(\.playerName).prefix(4).joined(separator: " vs ")
             }
         }
 

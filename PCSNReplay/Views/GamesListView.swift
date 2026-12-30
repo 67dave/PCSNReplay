@@ -1,8 +1,11 @@
+import PhotosUI
 import SwiftUI
 
 struct GamesListView: View {
     @EnvironmentObject var store: AppStore
     @State private var navPath = NavigationPath()
+    @State private var quickVideoItems: [PhotosPickerItem] = []
+    @State private var isCreatingFromVideo = false
     @State private var showingNewGame = false
     @State private var showingSettings = false
     @State private var exportedZipURLs: [URL] = []
@@ -32,15 +35,21 @@ struct GamesListView: View {
                             SyncWorkflowModeBar(mode: $store.syncWorkflowMode)
                         }
 
-                        // Quick Action Strip (Instant Auto-Detect Game + Export All Recordings ZIP)
+                        // Quick Action Strip (1-Tap New Game from Video + Export All Recordings ZIP)
                         HStack(spacing: 10) {
-                            Button {
-                                let newGame = store.createQuickAutoDetectGame()
-                                navPath.append(newGame.id)
-                            } label: {
+                            PhotosPicker(
+                                selection: $quickVideoItems,
+                                maxSelectionCount: 5,
+                                matching: .videos,
+                                photoLibrary: .shared()
+                            ) {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "plus.circle.fill")
-                                    Text("New Game")
+                                    if isCreatingFromVideo {
+                                        ProgressView().tint(PCSNTheme.navy)
+                                    } else {
+                                        Image(systemName: "video.badge.plus")
+                                    }
+                                    Text(isCreatingFromVideo ? "Scanning…" : "New from Video")
                                         .font(.subheadline.bold())
                                 }
                                 .frame(maxWidth: .infinity)
@@ -50,6 +59,7 @@ struct GamesListView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .shadow(color: PCSNTheme.lime.opacity(0.28), radius: 8, y: 3)
                             }
+                            .disabled(isCreatingFromVideo)
                             .contextMenu {
                                 Button {
                                     showingNewGame = true
@@ -146,16 +156,40 @@ struct GamesListView: View {
                     PCSNLogoMark(compact: true)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingSettings = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(PCSNTheme.ice)
-                            .padding(7)
-                            .background(PCSNTheme.panel)
-                            .clipShape(Circle())
+                    HStack(spacing: 8) {
+                        Button {
+                            showingNewGame = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(PCSNTheme.lime)
+                                .padding(7)
+                                .background(PCSNTheme.panel)
+                                .clipShape(Circle())
+                        }
+                        Button {
+                            showingSettings = true
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(PCSNTheme.ice)
+                                .padding(7)
+                                .background(PCSNTheme.panel)
+                                .clipShape(Circle())
+                        }
                     }
+                }
+            }
+            .onChange(of: quickVideoItems) { _, newItems in
+                guard !newItems.isEmpty else { return }
+                let items = newItems
+                quickVideoItems = []
+                isCreatingFromVideo = true
+                let newGame = store.createQuickAutoDetectGame()
+                navPath.append(newGame.id)
+                Task {
+                    _ = await store.importVideos(from: items, into: newGame.id)
+                    isCreatingFromVideo = false
                 }
             }
             .navigationDestination(for: UUID.self) { gameID in

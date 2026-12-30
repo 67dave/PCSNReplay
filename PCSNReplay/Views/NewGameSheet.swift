@@ -18,7 +18,7 @@ struct NewGameSheet: View {
     init(editingGame: CroquetGame? = nil) {
         self.editingGame = editingGame
         if let game = editingGame {
-            _title = State(initialValue: game.title == "New Match (Auto-Detect)" ? "" : game.title)
+            _title = State(initialValue: CroquetGame.isPlaceholderTitle(game.title) ? "" : game.title)
             _format = State(initialValue: game.format)
             _courseName = State(initialValue: game.courseName.isEmpty ? "Auto-Detect" : game.courseName)
             _isRated = State(initialValue: game.isRated)
@@ -171,9 +171,6 @@ struct NewGameSheet: View {
 
     private func saveGame() {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let autoTitle = players.map(\.playerName).filter { !$0.isEmpty }.prefix(4).joined(separator: " vs ")
-        let defaultTitle = players.isEmpty ? "New Match (Auto-Detect)" : autoTitle
-        let finalTitle = trimmedTitle.isEmpty ? (defaultTitle.isEmpty ? "Poison Croquet Match" : defaultTitle) : trimmedTitle
         let cleanedPlayers = players.map { p -> PlayerBall in
             var copy = p
             if copy.playerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -181,6 +178,8 @@ struct NewGameSheet: View {
             }
             return copy
         }
+        let defaultTitle = CroquetGame.defaultTitle(players: cleanedPlayers, date: editingGame?.createdAt ?? Date())
+        let finalTitle = trimmedTitle.isEmpty ? defaultTitle : trimmedTitle
 
         if var existing = editingGame {
             let playersChanged = existing.players != cleanedPlayers

@@ -140,6 +140,20 @@ struct CroquetGame: Codable, Identifiable, Hashable {
         }
     }
 
+    /// Returns a unique default title for the day: if `"Dec 30 · vs Bob"` already exists, returns `"Dec 30 · vs Bob #2"`, `#3`, etc.
+    static func uniqueDefaultTitle(players: [PlayerBall], date: Date = Date(), existingTitles: [String]) -> String {
+        let base = defaultTitle(players: players, date: date)
+        let normalizedExisting = Set(existingTitles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        if !normalizedExisting.contains(base.lowercased()) {
+            return base
+        }
+        var n = 2
+        while normalizedExisting.contains("\(base) #\(n)".lowercased()) {
+            n += 1
+        }
+        return "\(base) #\(n)"
+    }
+
     static func isPlaceholderTitle(_ title: String) -> Bool {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty

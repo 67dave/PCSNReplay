@@ -632,4 +632,35 @@ actor OnDeviceVideoProcessor {
             frames.min(by: { abs($0.time - target) < abs($1.time - target) })
         }
     }
+
+    // MARK: - Lossless Multi-Game Video Splitting (#505)
+
+    /// Trims a segment out of a multi-game recording using `AVAssetExportPresetPassthrough` (no re-encoding, super fast).
+    func trimVideoLosslessly(
+        sourceURL: URL,
+        startTime: Double,
+        endTime: Double,
+        outputURL: URL
+    ) async throws -> URL {
+        let asset = AVURLAsset(url: sourceURL)
+        if FileManager.default.fileExists(atPath: outputURL.path) {
+            try? FileManager.default.removeItem(at: outputURL)
+        }
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+            throw ProcessorError.noVideoTrack
+        }
+        let startCM = CMTime(seconds: max(0.0, startTime), preferredTimescale: 600)
+        let endCM = CMTime(seconds: max(startTime + 0.5, endTime), preferredTimescale: 600)
+        exporter.timeRange = CMTimeRange(start: startCM, end: endCM)
+        exporter.outputURL = outputURL
+        let ext = outputURL.pathExtension.lowercased()
+        exporter.outputFileType = (ext == "mov") ? .mov : .mp4
+        exporter.shouldOptimizeForNetworkUse = true
+
+        await exporter.export()
+        if exporter.status == .completed {
+            return outputURL
+        }
+        throw exporter.error ?? ProcessorError.failedToSaveImage
+    }
 }

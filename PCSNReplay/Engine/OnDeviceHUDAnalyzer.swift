@@ -12,6 +12,30 @@ import Vision
 ///   and overhead map scoreboard standings.
 enum OnDeviceHUDAnalyzer {
 
+    struct MultiGameSegment: Sendable {
+        let startTime: Double
+        let endTime: Double
+        let opponentName: String?
+        let meBalls: [BallColor]
+        let otherBalls: [BallColor]
+
+        var allBalls: [BallColor] {
+            (meBalls + otherBalls).sorted { $0.orderIndex < $1.orderIndex }
+        }
+
+        var detectedPlayers: [DetectedPlayerInfo] {
+            var out: [DetectedPlayerInfo] = []
+            let opp = (opponentName?.isEmpty == false) ? opponentName! : "Opponent"
+            for b in meBalls {
+                out.append(DetectedPlayerInfo(playerName: "Dave", ballColor: b, teamName: nil, nextWicket: nil, isPoison: nil))
+            }
+            for b in otherBalls {
+                out.append(DetectedPlayerInfo(playerName: opp, ballColor: b, teamName: nil, nextWicket: nil, isPoison: nil))
+            }
+            return out.sorted { $0.ballColor.orderIndex < $1.ballColor.orderIndex }
+        }
+    }
+
     struct HUDScanOutput {
         let players: [DetectedPlayerInfo]
         let events: [HUDEvent]
@@ -63,15 +87,16 @@ enum OnDeviceHUDAnalyzer {
         let detectedCourse = detectCourse(from: mapImageURLs)
 
         // 2. Stream 1 fps frames to detect HUD turn colors (incl. Black/Yellow), swing-meter contact,
-        //    REPLAYING opponent banners, HUNT poison, stakes, wickets, distances, callouts & motion
+        //    REPLAYING opponent banners, top-corner cards, HUNT poison, stakes, wickets, distances, callouts & motion
         onProgress("Scanning HUD & shots at 1 fps (zero AI)…")
-        let (hudEvents, visualMoments) = await scanHUDFrames(
+        let (hudEvents, visualMoments, cardPlayers) = await scanHUDFrames(
             asset: asset,
             duration: duration,
             audioSilent: audioSilent,
             sustainedMapWindows: sustainedMapWindows,
             game: game
         )
+        let resolvedPlayers = mapPlayers.isEmpty ? cardPlayers : mapPlayers
 
         // 3. Merge audio chimes if voiced
         var merged = hudEvents
@@ -104,7 +129,7 @@ enum OnDeviceHUDAnalyzer {
         merged.sort { $0.time < $1.time }
 
         return HUDScanOutput(
-            players: mapPlayers,
+            players: resolvedPlayers,
             events: merged,
             visualMomentTimes: visualMoments,
             audioSilent: audioSilent,
@@ -260,7 +285,7 @@ enum OnDeviceHUDAnalyzer {
         audioSilent: Bool,
         sustainedMapWindows: [(Double, Double)],
         game: CroquetGame
-    ) async -> ([HUDEvent], [Double]) {
+    ) async -> ([HUDEvent], [Double], [DetectedPlayerInfo]) {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 540, height: 1200)
@@ -270,6 +295,10 @@ enum OnDeviceHUDAnalyzer {
 
         var hudEvents: [HUDEvent] = []
         var visualMoments: [Double] = []
+        var opponentVotes: [String: Int] = [:]
+        var bestMeBalls: [BallColor] = []
+        var bestOtherBalls: [BallColor] = []
+        var topCardSamples = 0
 
         var prevColor: BallColor? = nil
         var prevWicket: Int? = nil
@@ -307,6 +336,8 @@ enum OnDeviceHUDAnalyzer {
             let bannerCrop = cropNormalized(cg, x: 0.18, y: 0.15, w: 0.66, h: 0.06)
             let bannerText = bannerCrop.map { recognizeText($0, fast: true) } ?? ""
             if let recap = parseReplayBanner(bannerText) {
+                let cleanOpp = cleanPlayerName(recap.player)
+                if !cleanOpp.isEmpty { opponentVotes[cleanOpp, default: 0] += 3 }
                 let recapKey = "\(recap.player)-\(recap.shotIndex)-\(recap.total)"
                 if recapKey != prevRecapShot {
                     prevRecapShot = recapKey
@@ -336,6 +367,21 @@ enum OnDeviceHUDAnalyzer {
 
             let color = barColor
             let starburst = hasRedStarburst(cg)
+
+            // Sample top-corner player cards on up to 6 frames so opponent name & 2-ball colors are detected even with no map peek (#505)
+            if topCardSamples < 6 {
+                let cards = detectTopCards(cg)
+                if !cards.meBalls.isEmpty && !cards.otherBalls.isEmpty {
+                    topCardSamples += 1
+                    if cards.meBalls.count >= bestMeBalls.count {
+                        bestMeBalls = cards.meBalls
+                        bestOtherBalls = cards.otherBalls
+                    }
+                    if let opp = cards.opponentName, !opp.isEmpty {
+                        opponentVotes[opp, default: 0] += 1
+                    }
+                }
+            }
 
             // Swing-meter quality label ("GREEN / YELLOW / RED CONTACT") at left mid-screen (#445)
             // This is a 1-per-swing shot counter, NOT a ball hit!
@@ -373,7 +419,7 @@ enum OnDeviceHUDAnalyzer {
             var evLabel = ""
             var sure = true
             var clearedWk: Int? = nil
-            var hitBall: BallColor? = nil
+            let hitBall: BallColor? = nil
             var becamePoison = (barGoal == "hunt")
 
             if let swing = swingContact, (t - lastSwingT) > 1.5 {
@@ -454,7 +500,261 @@ enum OnDeviceHUDAnalyzer {
             if let ft { prevDist = ft }
         }
 
-        return (hudEvents, visualMoments)
+        var cardPlayers: [DetectedPlayerInfo] = []
+        let winningOpponent = opponentVotes.max(by: { $0.value < $1.value })?.key
+        if !bestMeBalls.isEmpty || !bestOtherBalls.isEmpty {
+            let oppName = winningOpponent ?? "Opponent"
+            for b in bestMeBalls {
+                cardPlayers.append(DetectedPlayerInfo(playerName: "Dave", ballColor: b, teamName: nil, nextWicket: nil, isPoison: nil))
+            }
+            for b in bestOtherBalls {
+                cardPlayers.append(DetectedPlayerInfo(playerName: oppName, ballColor: b, teamName: nil, nextWicket: nil, isPoison: nil))
+            }
+            cardPlayers.sort { $0.ballColor.orderIndex < $1.ballColor.orderIndex }
+        } else if let winningOpponent {
+            // Fallback when banner gave opponent name even if badges weren't clear
+            cardPlayers = [
+                DetectedPlayerInfo(playerName: "Dave", ballColor: .blue, teamName: nil, nextWicket: nil, isPoison: nil),
+                DetectedPlayerInfo(playerName: winningOpponent, ballColor: .red, teamName: nil, nextWicket: nil, isPoison: nil)
+            ]
+        }
+
+        return (hudEvents, visualMoments, cardPlayers)
+    }
+
+    // MARK: - Top-Corner Card Reader & Multi-Game Recording Detector (#505)
+
+    /// Loose 3-letter name comparison (handles small OCR slips like `BOB` vs `DOD` per #505).
+    static func namesRoughlyMatch(_ a: String, _ b: String) -> Bool {
+        let ca = a.uppercased().filter { $0.isLetter || $0.isNumber }
+        let cb = b.uppercased().filter { $0.isLetter || $0.isNumber }
+        guard !ca.isEmpty && !cb.isEmpty else { return true }
+        if ca == cb { return true }
+        if ca.contains(cb) || cb.contains(ca) { return true }
+        if ca.count >= 3 && cb.count >= 3 {
+            if ca.prefix(3) == cb.prefix(3) || ca.suffix(3) == cb.suffix(3) { return true }
+        }
+        // 1-character edit tolerance for 3-letter names like BOB / DOD
+        if ca.count == cb.count && ca.count <= 4 {
+            let diffs = zip(ca, cb).filter { $0 != $1 }.count
+            if diffs <= 1 { return true }
+        }
+        return false
+    }
+
+    static func cleanPlayerName(_ raw: String) -> String {
+        var s = raw
+            .replacingOccurrences(of: "!", with: "I")
+            .replacingOccurrences(of: "M1", with: "MI")
+            .replacingOccurrences(of: "MIKEVR", with: "MIKE VR")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = CharacterSet.alphanumerics.union(.whitespaces)
+        s = String(s.unicodeScalars.filter { allowed.contains($0) })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let up = s.uppercased()
+        let banned: Set<String> = ["YOU", "OPPONENT", "WAITING", "PLAY", "TURN", "HOME", "MAP", "START", "ONLINE", "GAMES", "REPLAY", "POISON"]
+        if s.count < 2 || s.count > 22 || banned.contains(up) { return "" }
+        if up == "MIKE VR" { return "Mike VR" }
+        // Title-case all-caps names (keep short 2-3 char names tidy too)
+        if s == up {
+            return s.lowercased().capitalized
+        }
+        return s
+    }
+
+    /// Reads the top-left (`me`) and top-right (`other`) corner cards from a portrait gameplay frame (`croquet_read.py` `badges()`).
+    static func detectTopCards(_ cg: CGImage) -> (opponentName: String?, meBalls: [BallColor], otherBalls: [BallColor]) {
+        guard cg.height > cg.width else { return (nil, [], []) }
+
+        // Normalized coordinates from 642 x 1389 reference phone layout:
+        // 2-ball: y=248/1389 (0.1785), nameY=209/1389 (0.1505), me x=[0.056, 0.151], other x=[0.849, 0.944]
+        // 1-ball: y=228/1389 (0.1641), nameY=187/1389 (0.1346), me x=[0.087], other x=[0.911]
+        let layouts: [(y: CGFloat, nameY: CGFloat, meXs: [CGFloat], otherXs: [CGFloat])] = [
+            (0.1785, 0.1505, [0.056, 0.151], [0.849, 0.944]),
+            (0.1641, 0.1346, [0.087], [0.911])
+        ]
+
+        for layout in layouts {
+            var meFound: [BallColor] = []
+            var otherFound: [BallColor] = []
+
+            for x in layout.meXs {
+                if let c = detectBadgeRingColor(cg, normX: x, normY: layout.y) {
+                    if !meFound.contains(c) { meFound.append(c) }
+                }
+            }
+            for x in layout.otherXs {
+                if let c = detectBadgeRingColor(cg, normX: x, normY: layout.y) {
+                    if !otherFound.contains(c) && !meFound.contains(c) { otherFound.append(c) }
+                }
+            }
+
+            if meFound.count == layout.meXs.count && otherFound.count == layout.otherXs.count {
+                var oppName: String? = nil
+                if let nameCrop = cropNormalized(cg, x: 0.78, y: max(0.0, layout.nameY - 0.014), w: 0.21, h: 0.028) {
+                    let raw = recognizeText(nameCrop, fast: true)
+                    let cleaned = cleanPlayerName(raw)
+                    if !cleaned.isEmpty { oppName = cleaned }
+                }
+                return (oppName, meFound, otherFound)
+            }
+        }
+        return (nil, [], [])
+    }
+
+    private static func detectBadgeRingColor(_ cg: CGImage, normX: CGFloat, normY: CGFloat) -> BallColor? {
+        // Sample left & right rim of the circular badge (radius ~ 0.030 width)
+        let dx: CGFloat = 0.028
+        let patchW: CGFloat = 0.012
+        let patchH: CGFloat = 0.010
+        let leftRect = cropNormalized(cg, x: max(0, normX - dx - patchW / 2), y: max(0, normY - patchH / 2), w: patchW, h: patchH)
+        let rightRect = cropNormalized(cg, x: min(1 - patchW, normX + dx - patchW / 2), y: max(0, normY - patchH / 2), w: patchW, h: patchH)
+
+        var rs: [Int] = [], gs: [Int] = [], bs: [Int] = []
+        for patch in [leftRect, rightRect].compactMap({ $0 }) {
+            guard let rgba = extractRGBA(patch) else { continue }
+            let n = patch.width * patch.height
+            for i in stride(from: 0, to: n * 4, by: 4) {
+                rs.append(Int(rgba[i])); gs.append(Int(rgba[i + 1])); bs.append(Int(rgba[i + 2]))
+            }
+        }
+        guard !rs.isEmpty else { return nil }
+        rs.sort(); gs.sort(); bs.sort()
+        let mid = rs.count / 2
+        let r = rs[mid], g = gs[mid], b = bs[mid]
+        let hi = max(r, max(g, b))
+        let lo = min(r, min(g, b))
+        if hi < 55 { return .black }
+        if hi - lo < 55 { return nil }
+        if b == hi && (b - r) > 65 && b > (g + 35) { return .blue }
+        if r == hi {
+            if g < 85 { return .red }
+            if g > 140 { return .yellow }
+            if g > 95 { return .orange }
+        }
+        if g == hi { return .green }
+        return nil
+    }
+
+    /// Scans a video at 2 fps to detect whether it contains 1 or multiple Poison Croquet games (#505).
+    /// Triggers a split when the top-corner opponent name or ball count changes across 3 consecutive gameplay frames.
+    static func detectMultiGameSegments(
+        videoURL: URL,
+        onProgress: @Sendable (String) -> Void = { _ in }
+    ) async -> [MultiGameSegment] {
+        let asset = AVURLAsset(url: videoURL)
+        let durCM = (try? await asset.load(.duration)) ?? .zero
+        let duration = CMTimeGetSeconds(durCM).isFinite ? max(0.0, CMTimeGetSeconds(durCM)) : 0.0
+        guard duration >= 4.0 else {
+            return [MultiGameSegment(startTime: 0, endTime: duration, opponentName: nil, meBalls: [], otherBalls: [])]
+        }
+
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 540, height: 1200)
+        let tol = CMTime(seconds: 0.15, preferredTimescale: 600)
+        generator.requestedTimeToleranceBefore = tol
+        generator.requestedTimeToleranceAfter = tol
+
+        onProgress("Checking for multiple games in recording…")
+
+        struct Sample {
+            let t: Double
+            let opp: String?
+            let meBalls: [BallColor]
+            let otherBalls: [BallColor]
+        }
+
+        var samples: [Sample] = []
+        let step = 0.5 // 2 fps
+        var t = 0.25
+        while t < duration {
+            let cm = CMTime(seconds: t, preferredTimescale: 600)
+            if let cg = try? await generator.image(at: cm).image {
+                let cards = detectTopCards(cg)
+                var opp = cards.opponentName
+                if opp == nil {
+                    if let banner = cropNormalized(cg, x: 0.18, y: 0.15, w: 0.66, h: 0.06),
+                       let parsed = parseReplayBanner(recognizeText(banner, fast: true)) {
+                        let c = cleanPlayerName(parsed.player)
+                        if !c.isEmpty { opp = c }
+                    }
+                }
+                if !cards.meBalls.isEmpty && !cards.otherBalls.isEmpty {
+                    samples.append(Sample(t: t, opp: opp, meBalls: cards.meBalls, otherBalls: cards.otherBalls))
+                }
+            }
+            t += step
+        }
+
+        guard !samples.isEmpty else {
+            return [MultiGameSegment(startTime: 0, endTime: duration, opponentName: nil, meBalls: [], otherBalls: [])]
+        }
+
+        // Walk samples and require 3 consecutive frames with a different opponent or ball count to cut (#505)
+        var cuts: [Double] = [0.0]
+        var curOpp: String? = samples.first?.opp
+        var curBallCount: Int = (samples.first?.meBalls.count ?? 0) + (samples.first?.otherBalls.count ?? 0)
+        var streak = 0
+        var streakStartT: Double = 0.0
+
+        for s in samples {
+            let totalBalls = s.meBalls.count + s.otherBalls.count
+            let ballsChanged = (curBallCount > 0 && totalBalls != curBallCount)
+            let oppChanged: Bool = {
+                guard let a = curOpp, let b = s.opp else { return false }
+                return !namesRoughlyMatch(a, b)
+            }()
+
+            if ballsChanged || oppChanged {
+                if streak == 0 { streakStartT = s.t }
+                streak += 1
+                if streak >= 3 {
+                    let cutTime = max(0.0, streakStartT - 0.25)
+                    if cutTime - (cuts.last ?? 0.0) >= 4.0 && (duration - cutTime) >= 4.0 {
+                        cuts.append(cutTime)
+                    }
+                    curOpp = s.opp ?? curOpp
+                    curBallCount = totalBalls
+                    streak = 0
+                }
+            } else {
+                streak = 0
+                if curOpp == nil, let o = s.opp { curOpp = o }
+                if curBallCount == 0 { curBallCount = totalBalls }
+            }
+        }
+
+        // Build segments with majority-vote opponent name and ball colors per segment
+        var segments: [MultiGameSegment] = []
+        let boundaries = cuts + [duration]
+        for idx in 0..<(boundaries.count - 1) {
+            let a = boundaries[idx]
+            let b = boundaries[idx + 1]
+            let segSamples = samples.filter { $0.t >= a && $0.t < b }
+            var oppCounts: [String: Int] = [:]
+            var bestMe: [BallColor] = []
+            var bestOther: [BallColor] = []
+            for s in segSamples {
+                if let o = s.opp { oppCounts[o, default: 0] += 1 }
+                if s.meBalls.count >= bestMe.count {
+                    bestMe = s.meBalls
+                    bestOther = s.otherBalls
+                }
+            }
+            let topOpp = oppCounts.max(by: { $0.value < $1.value })?.key
+            segments.append(MultiGameSegment(
+                startTime: a,
+                endTime: b,
+                opponentName: topOpp,
+                meBalls: bestMe,
+                otherBalls: bestOther
+            ))
+        }
+
+        return segments.isEmpty
+            ? [MultiGameSegment(startTime: 0, endTime: duration, opponentName: nil, meBalls: [], otherBalls: [])]
+            : segments
     }
 
     private static func previousBallColor(before color: BallColor, in game: CroquetGame) -> BallColor {

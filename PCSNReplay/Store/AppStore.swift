@@ -364,85 +364,223 @@ final class AppStore: ObservableObject {
     struct ImportSummary {
         var addedCount: Int = 0
         var skippedDuplicateLabels: [String] = []
+        var touchedGameIDs: [UUID] = []
+        var splitRecordingCount: Int = 0
+    }
+
+    /// Finds an ongoing, non-historical game matching the detected opponent name and ball count (so future replays auto-file into it).
+    func findMatchingLiveGame(opponentName: String?, ballCount: Int) -> CroquetGame? {
+        guard let opp = opponentName?.trimmingCharacters(in: .whitespacesAndNewlines), !opp.isEmpty else {
+            return nil
+        }
+        let selfNames: Set<String> = ["dave", "david", "you"]
+        return games.first { g in
+            guard g.status == .ongoing && g.isHistorical != true else { return false }
+            let gameOpponents = g.players
+                .map(\.playerName)
+                .filter { !selfNames.contains($0.lowercased()) }
+            let matchesName = gameOpponents.contains { OnDeviceHUDAnalyzer.namesRoughlyMatch($0, opp) }
+                || g.title.localizedCaseInsensitiveContains(opp)
+            guard matchesName else { return false }
+            if ballCount > 0 && !g.players.isEmpty {
+                return g.players.count == ballCount
+            }
+            return true
+        }
+    }
+
+    /// Creates a new game pre-populated from a detected video segment, with automatic date + opponent naming and `#2` same-day numbering.
+    @discardableResult
+    func createGame(from segment: OnDeviceHUDAnalyzer.MultiGameSegment, date: Date = Date()) -> CroquetGame {
+        let players: [PlayerBall] = segment.detectedPlayers.map { dp in
+            PlayerBall(playerName: dp.playerName, ballColor: dp.ballColor, teamName: dp.teamName)
+        }
+        let existingTitles = games.map(\.title)
+        let title = CroquetGame.uniqueDefaultTitle(players: players, date: date, existingTitles: existingTitles)
+        let uniqueNames = Set(players.map { $0.playerName.lowercased() })
+        let fmt: GameFormat = (players.count == 4 && uniqueNames.count == 2)
+            ? .freeForAllTwoBall
+            : (players.count == 2 ? .headToHead : .freeForAllOneBall)
+        let game = CroquetGame(
+            title: title,
+            format: fmt,
+            courseName: "Auto-Detect",
+            isRated: false,
+            status: .ongoing,
+            players: players,
+            currentTurnColor: players.sorted { $0.ballColor.orderIndex < $1.ballColor.orderIndex }.first?.ballColor,
+            createdAt: date,
+            updatedAt: date
+        )
+        addGame(game)
+        return game
+    }
+
+    /// Imports video(s) from the Home screen:
+    /// - Splits multi-game recordings losslessly into one clip per game (`#505`)
+    /// - Auto-files each clip into its matching active game, or creates a new date + opponent (`#2`) game!
+    @discardableResult
+    func importVideosAutoRouting(from items: [PhotosPickerItem]) async -> ImportSummary {
+        await importVideos(from: items, into: nil)
     }
 
     @discardableResult
-    func importVideos(from items: [PhotosPickerItem], into gameID: UUID) async -> ImportSummary {
+    func importVideos(from items: [PhotosPickerItem], into preferredGameID: UUID?) async -> ImportSummary {
         var summary = ImportSummary()
         guard !items.isEmpty else { return summary }
 
-        // Ensure any older clips have a contentHash so duplicates are caught across games too (#436)
-        await backfillHashesIfNeeded(for: gameID)
+        if let gid = preferredGameID {
+            await backfillHashesIfNeeded(for: gid)
+        }
 
         let totalSelected = items.count
         var stagedClipIDs: [UUID] = []
 
-        // Phase 1: Stage & insert ALL selected clips right away so Dave sees the full queue immediately (#451)
-        if totalSelected > 1 {
-            batchQueueStatus = "Preparing \(totalSelected) clips — keep app open…"
-            batchQueueProgress = 0.05
-        }
+        batchQueueStatus = totalSelected > 1
+            ? "Preparing \(totalSelected) videos — checking for multiple games…"
+            : "Checking recording & matching game…"
+        batchQueueProgress = 0.05
+
+        let videosDir = rootDirectory.appendingPathComponent("videos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: videosDir, withIntermediateDirectories: true)
 
         for (offset, item) in items.enumerated() {
             do {
-                // Cross-game duplicate check 1: Photos asset identifier
                 if let assetID = item.itemIdentifier,
                    let existing = clips.first(where: { $0.photoAssetIdentifier == assetID }) {
-                    let gameSuffix = existing.gameID == gameID ? "" : " (in \(game(for: existing.gameID)?.title ?? "another game"))"
+                    let gameSuffix = (preferredGameID != nil && existing.gameID == preferredGameID)
+                        ? ""
+                        : " (in \(game(for: existing.gameID)?.title ?? "another game"))"
                     summary.skippedDuplicateLabels.append("\(existing.label)\(gameSuffix)")
                     continue
                 }
 
                 guard let movie = try await item.loadTransferable(type: ImportedMovieFile.self) else { continue }
+                let sourceURL = movie.url
+                let ext = sourceURL.pathExtension.isEmpty ? "mp4" : sourceURL.pathExtension
 
-                // Cross-game duplicate check 2: Streaming SHA-256 content hash
-                let fileURL = movie.url
-                let hash = await Task.detached(priority: .userInitiated) {
-                    Self.sha256Hex(of: fileURL)
+                let sourceHash = await Task.detached(priority: .userInitiated) {
+                    Self.sha256Hex(of: sourceURL)
                 }.value
 
-                if let hash,
-                   let existing = clips.first(where: { $0.contentHash == hash }) {
-                    try? FileManager.default.removeItem(at: fileURL)
-                    let gameSuffix = existing.gameID == gameID ? "" : " (in \(game(for: existing.gameID)?.title ?? "another game"))"
+                if let sourceHash,
+                   let existing = clips.first(where: { $0.contentHash == sourceHash }) {
+                    try? FileManager.default.removeItem(at: sourceURL)
+                    let gameSuffix = (preferredGameID != nil && existing.gameID == preferredGameID)
+                        ? ""
+                        : " (in \(game(for: existing.gameID)?.title ?? "another game"))"
                     summary.skippedDuplicateLabels.append("\(existing.label)\(gameSuffix)")
                     continue
                 }
 
-                let clipID = UUID()
-                let ext = movie.url.pathExtension.isEmpty ? "mp4" : movie.url.pathExtension
-                let videosDir = rootDirectory.appendingPathComponent("videos", isDirectory: true)
-                try FileManager.default.createDirectory(at: videosDir, withIntermediateDirectories: true)
-
-                let relVideo = "videos/\(clipID.uuidString).\(ext)"
-                let destURL = rootDirectory.appendingPathComponent(relVideo)
-                if FileManager.default.fileExists(atPath: destURL.path) {
-                    try FileManager.default.removeItem(at: destURL)
+                // Detect whether this recording contains 1 game or multiple games (#505)
+                let segments = await OnDeviceHUDAnalyzer.detectMultiGameSegments(videoURL: sourceURL) { status in
+                    Task { @MainActor [weak self] in
+                        self?.batchQueueStatus = status
+                    }
                 }
-                try FileManager.default.moveItem(at: movie.url, to: destURL)
 
-                let existingCount = clips(for: gameID).count
-                let clip = ReplayClip(
-                    id: clipID,
-                    gameID: gameID,
-                    label: "Clip \(existingCount + 1)",
-                    originalFilename: "Recording_\(existingCount + 1 + offset).\(ext)",
-                    localVideoRelativePath: relVideo,
-                    artifactsFolderRelativePath: "artifacts/\(clipID.uuidString)",
-                    contentHash: hash,
-                    photoAssetIdentifier: item.itemIdentifier,
-                    state: .imported
-                )
+                let baseDate = Date()
+                if segments.count > 1 {
+                    // Multi-game recording: losslessly split into one clip per game (#505)
+                    summary.splitRecordingCount += 1
+                    for (segIdx, seg) in segments.enumerated() {
+                        let clipID = UUID()
+                        let relVideo = "videos/\(clipID.uuidString).\(ext)"
+                        let destURL = rootDirectory.appendingPathComponent(relVideo)
+                        batchQueueStatus = "Splitting game \(segIdx + 1) of \(segments.count)…"
+                        _ = try await processor.trimVideoLosslessly(
+                            sourceURL: sourceURL,
+                            startTime: seg.startTime,
+                            endTime: seg.endTime,
+                            outputURL: destURL
+                        )
+                        let segHash = await Task.detached(priority: .userInitiated) {
+                            Self.sha256Hex(of: destURL)
+                        }.value
 
-                clips.insert(clip, at: 0)
-                progressByClip[clipID] = "Waiting in queue…"
-                if let gIdx = games.firstIndex(where: { $0.id == gameID }) {
-                    games[gIdx].replayIDs.append(clipID)
-                    games[gIdx].updatedAt = Date()
+                        let targetGame: CroquetGame = {
+                            if let matched = findMatchingLiveGame(opponentName: seg.opponentName, ballCount: seg.allBalls.count) {
+                                return matched
+                            }
+                            return createGame(from: seg, date: baseDate.addingTimeInterval(seg.startTime))
+                        }()
+
+                        let oppTag = (seg.opponentName?.uppercased()).flatMap { $0.isEmpty ? nil : $0 } ?? "OPPONENT"
+                        let clipLabel = "(game \(segIdx + 1) against \(oppTag))"
+                        let clip = ReplayClip(
+                            id: clipID,
+                            gameID: targetGame.id,
+                            label: clipLabel,
+                            originalFilename: "Game\(segIdx + 1)_\(oppTag).\(ext)",
+                            localVideoRelativePath: relVideo,
+                            artifactsFolderRelativePath: "artifacts/\(clipID.uuidString)",
+                            contentHash: segHash,
+                            photoAssetIdentifier: segIdx == 0 ? item.itemIdentifier : nil,
+                            importedAt: baseDate.addingTimeInterval(seg.startTime),
+                            state: .imported
+                        )
+                        clips.insert(clip, at: 0)
+                        progressByClip[clipID] = "Waiting in queue…"
+                        if let gIdx = games.firstIndex(where: { $0.id == targetGame.id }) {
+                            games[gIdx].replayIDs.append(clipID)
+                            games[gIdx].updatedAt = Date()
+                        }
+                        if !summary.touchedGameIDs.contains(targetGame.id) {
+                            summary.touchedGameIDs.append(targetGame.id)
+                        }
+                        stagedClipIDs.append(clipID)
+                        summary.addedCount += 1
+                        save()
+                    }
+                    try? FileManager.default.removeItem(at: sourceURL)
+                } else {
+                    // Single-game recording: route to preferredGameID, matching live game, or new named game
+                    let seg = segments.first ?? OnDeviceHUDAnalyzer.MultiGameSegment(startTime: 0, endTime: 0, opponentName: nil, meBalls: [], otherBalls: [])
+                    let targetGame: CroquetGame = {
+                        if let gid = preferredGameID, let existing = game(for: gid) {
+                            return existing
+                        }
+                        if let matched = findMatchingLiveGame(opponentName: seg.opponentName, ballCount: seg.allBalls.count) {
+                            return matched
+                        }
+                        return createGame(from: seg, date: baseDate)
+                    }()
+
+                    let clipID = UUID()
+                    let relVideo = "videos/\(clipID.uuidString).\(ext)"
+                    let destURL = rootDirectory.appendingPathComponent(relVideo)
+                    if FileManager.default.fileExists(atPath: destURL.path) {
+                        try FileManager.default.removeItem(at: destURL)
+                    }
+                    try FileManager.default.moveItem(at: sourceURL, to: destURL)
+
+                    let existingCount = clips(for: targetGame.id).count
+                    let clip = ReplayClip(
+                        id: clipID,
+                        gameID: targetGame.id,
+                        label: "Clip \(existingCount + 1)",
+                        originalFilename: "Recording_\(existingCount + 1 + offset).\(ext)",
+                        localVideoRelativePath: relVideo,
+                        artifactsFolderRelativePath: "artifacts/\(clipID.uuidString)",
+                        contentHash: sourceHash,
+                        photoAssetIdentifier: item.itemIdentifier,
+                        state: .imported
+                    )
+
+                    clips.insert(clip, at: 0)
+                    progressByClip[clipID] = "Waiting in queue…"
+                    if let gIdx = games.firstIndex(where: { $0.id == targetGame.id }) {
+                        games[gIdx].replayIDs.append(clipID)
+                        games[gIdx].updatedAt = Date()
+                    }
+                    if !summary.touchedGameIDs.contains(targetGame.id) {
+                        summary.touchedGameIDs.append(targetGame.id)
+                    }
+                    stagedClipIDs.append(clipID)
+                    summary.addedCount += 1
+                    save()
                 }
-                stagedClipIDs.append(clipID)
-                summary.addedCount += 1
-                save()
             } catch {
                 print("Import error: \(error.localizedDescription)")
             }
@@ -454,10 +592,12 @@ final class AppStore: ObservableObject {
             if count > 1 {
                 batchQueueStatus = "Clip \(idx + 1) of \(count) — keep this open"
                 batchQueueProgress = Double(idx) / Double(count)
+            } else {
+                batchQueueStatus = nil
+                batchQueueProgress = nil
             }
             await processClipOnDevice(clipID: clipID)
             if count > 1 && idx + 1 < count && autoSyncToBNSN && hasBNSNConnection {
-                // Polite breather between auto-synced clips so nginx rate limits are never hit (#471)
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         }
@@ -746,8 +886,11 @@ final class AppStore: ObservableObject {
         }
 
         if wasEmptyRoster {
+            let uniqueNames = Set(updated.players.map { $0.playerName.lowercased() })
             if let format = detected?.format {
                 updated.format = format
+            } else if updated.players.count == 4 && uniqueNames.count == 2 {
+                updated.format = .freeForAllTwoBall
             } else if updated.players.count == 2 {
                 updated.format = .headToHead
             }
@@ -759,7 +902,12 @@ final class AppStore: ObservableObject {
 
         if CroquetGame.isPlaceholderTitle(updated.title) {
             if !updated.players.isEmpty {
-                updated.title = CroquetGame.defaultTitle(players: updated.orderedPlayers, date: updated.createdAt)
+                let otherTitles = games.filter { $0.id != updated.id }.map(\.title)
+                updated.title = CroquetGame.uniqueDefaultTitle(
+                    players: updated.orderedPlayers,
+                    date: updated.createdAt,
+                    existingTitles: otherTitles
+                )
             } else if let suggested = detected?.suggestedTitle, !suggested.isEmpty {
                 updated.title = suggested
             }

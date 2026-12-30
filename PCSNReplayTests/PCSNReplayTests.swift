@@ -307,5 +307,18 @@ final class PCSNReplayTests: XCTestCase {
         let empty = CroquetGame.defaultTitle(players: [], date: date)
         XCTAssertEqual(empty, "Dec 29 · New Match")
         XCTAssertTrue(CroquetGame.isPlaceholderTitle(empty))
+
+        // Same-day #2 numbering
+        let second = CroquetGame.uniqueDefaultTitle(
+            players: oneVsOne,
+            date: date,
+            existingTitles: ["Dec 29 · vs Mary"]
+        )
+        XCTAssertEqual(second, "Dec 29 · vs Mary #2")
+
+        // Loose opponent name matching (BOB vs DOD per #505)
+        XCTAssertTrue(OnDeviceHUDAnalyzer.namesRoughlyMatch("BOB", "DOD"))
+        XCTAssertTrue(OnDeviceHUDAnalyzer.namesRoughlyMatch("MIKE VR", "Mike VR"))
+        XCTAssertFalse(OnDeviceHUDAnalyzer.namesRoughlyMatch("BOB", "MIKE VR"))
     }
 }

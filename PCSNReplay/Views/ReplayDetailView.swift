@@ -104,21 +104,6 @@ struct ReplayDetailView: View {
                                 Button {
                                     Task {
                                         do {
-                                            let msg = try await store.syncSingleClipToBNSN(clipID: clip.id, includeRawVideo: false)
-                                            withAnimation { copiedBanner = msg }
-                                        } catch {
-                                            withAnimation { copiedBanner = "Sync failed: \(error.localizedDescription)" }
-                                        }
-                                        try? await Task.sleep(for: .seconds(3))
-                                        withAnimation { copiedBanner = nil }
-                                    }
-                                } label: {
-                                    Label(clip.isSyncedToCloud ? "Re-Sync This Clip" : "Sync This Clip (Fast)", systemImage: "icloud.and.arrow.up")
-                                }
-
-                                Button {
-                                    Task {
-                                        do {
                                             let msg = try await store.syncSingleClipToBNSN(clipID: clip.id, includeRawVideo: true)
                                             withAnimation { copiedBanner = msg }
                                         } catch {
@@ -128,7 +113,7 @@ struct ReplayDetailView: View {
                                         withAnimation { copiedBanner = nil }
                                     }
                                 } label: {
-                                    Label("Sync This Clip + Raw Video", systemImage: "video.badge.waveform")
+                                    Label(clip.isSyncedToCloud ? "Re-Sync Replay" : "Sync Replay", systemImage: "icloud.and.arrow.up")
                                 }
 
                                 if !store.availableChats.isEmpty {

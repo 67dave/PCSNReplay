@@ -220,6 +220,6 @@ struct ReplayClip: Codable, Identifiable, Hashable {
     var analysis: ReplayAnalysisResult?
 
     var isSyncedToCloud: Bool {
-        serverReplayID != nil && lastSyncedAt != nil && (needsSync != true)
+        serverReplayID != nil && lastSyncedAt != nil && (needsSync != true) && (lastSyncedRawVideo == true)
     }
 }

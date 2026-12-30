@@ -533,9 +533,9 @@ final class AppStore: ObservableObject {
                     }
                     save()
 
-                    // Optional automatic per-clip sync right after on-device processing finishes
+                    // Optional automatic per-clip sync right after on-device processing finishes (always includes raw video)
                     if autoSyncToBNSN && hasBNSNConnection {
-                        _ = try? await syncSingleClipToBNSN(clipID: clipID, includeRawVideo: autoSyncIncludeVideo)
+                        _ = try? await syncSingleClipToBNSN(clipID: clipID)
                     }
                 } else {
                     clips[freshIdx].state = .videoReady
@@ -871,9 +871,9 @@ final class AppStore: ObservableObject {
         isLoadingBroadcasts = false
     }
 
-    /// Syncs ONLY a single replay clip (+ ensures its parent game exists) to `bnsn.online` without re-uploading other clips.
+    /// Syncs a single replay clip (scan data + raw replay video) to `bnsn.online` without re-uploading other clips.
     @discardableResult
-    func syncSingleClipToBNSN(clipID: UUID, includeRawVideo: Bool = false) async throws -> String {
+    func syncSingleClipToBNSN(clipID: UUID, includeRawVideo: Bool = true) async throws -> String {
         guard let cIdx = clips.firstIndex(where: { $0.id == clipID }),
               let gIdx = games.firstIndex(where: { $0.id == clips[cIdx].gameID }) else {
             throw BNSNCloudService.CloudError.invalidPayload("Clip or game not found")
@@ -971,8 +971,8 @@ final class AppStore: ObservableObject {
         return "Synced \(clip.label) → R\(cloudReplay.id) (Game #\(serverGameID))."
     }
 
-    /// Smart incremental game sync: ONLY uploads unsynced or changed clips unless `forceAll` is true!
-    func syncGameToBNSN(gameID: UUID, includeRawVideos: Bool = false, forceAll: Bool = false) async throws -> String {
+    /// Smart incremental game sync: uploads unsynced or changed clips + their raw replay videos unless `forceAll` is true.
+    func syncGameToBNSN(gameID: UUID, includeRawVideos: Bool = true, forceAll: Bool = false) async throws -> String {
         guard let gIdx = games.firstIndex(where: { $0.id == gameID }) else {
             throw BNSNCloudService.CloudError.invalidPayload("Game not found")
         }
@@ -1010,9 +1010,9 @@ final class AppStore: ObservableObject {
         return "Synced \(toSync.count) clip\(toSync.count == 1 ? "" : "s") to Game #\(cloudGame.id)\(skipNote)."
     }
 
-    /// Syncs a clip first (per Website #197), then sends a handoff message to the chosen chat on `bnsn.online`.
+    /// Syncs a clip + its raw video first (per Website #197), then sends a handoff message to the chosen chat on `bnsn.online`.
     func sendClipToChat(clipID: UUID, chatName: String, note: String) async throws -> String {
-        _ = try await syncSingleClipToBNSN(clipID: clipID, includeRawVideo: false)
+        _ = try await syncSingleClipToBNSN(clipID: clipID, includeRawVideo: true)
         guard let clip = clips.first(where: { $0.id == clipID }),
               let rid = clip.serverReplayID else {
             throw BNSNCloudService.CloudError.invalidPayload("Could not sync clip before sending to chat.")

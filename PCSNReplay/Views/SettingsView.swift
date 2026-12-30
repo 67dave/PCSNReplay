@@ -42,10 +42,7 @@ struct SettingsView: View {
                     }
 
                     if store.hasBNSNConnection {
-                        Toggle("Auto-Sync New Clips After Scan", isOn: $store.autoSyncToBNSN)
-                        if store.autoSyncToBNSN {
-                            Toggle("Include Raw Video on Auto-Sync", isOn: $store.autoSyncIncludeVideo)
-                        }
+                        Toggle("Auto-Sync New Replays After Scan", isOn: $store.autoSyncToBNSN)
                     }
                 } header: {
                     Text("BNSN Cloud (bnsn.online)")

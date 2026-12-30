@@ -36,6 +36,23 @@ struct GameDetailView: View {
                         gameStateCard(game)
                         importAndExportBar(game)
 
+                        if let queueMsg = store.batchQueueStatus {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    ProgressView().tint(PCSNTheme.lime)
+                                    Text(queueMsg)
+                                        .font(.caption.bold())
+                                        .foregroundStyle(PCSNTheme.lime)
+                                }
+                                if let pct = store.batchQueueProgress {
+                                    ProgressView(value: pct)
+                                        .tint(PCSNTheme.lime)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .pcsnCard(borderColor: PCSNTheme.lime.opacity(0.55))
+                        }
+
                         if let statusToast {
                             Label(statusToast, systemImage: "checkmark.circle.fill")
                                 .font(.caption.bold())
@@ -418,6 +435,9 @@ struct GameDetailView: View {
                             onSyncClip: {
                                 syncSingleClip(clip)
                             },
+                            onRetryProcess: {
+                                Task { await store.processClipOnDevice(clipID: clip.id) }
+                            },
                             onMoveToGame: { target in
                                 store.moveClip(clip.id, to: target.id)
                                 showToast("Moved \(clip.label) to \(target.title)")
@@ -483,6 +503,7 @@ private struct ReplayClipRow: View {
     let canSyncToCloud: Bool
     let otherGames: [CroquetGame]
     let onSyncClip: () -> Void
+    let onRetryProcess: () -> Void
     let onMoveToGame: (CroquetGame) -> Void
     let onMoveToNewGame: () -> Void
     let onDelete: () -> Void
@@ -574,10 +595,25 @@ private struct ReplayClipRow: View {
                         .foregroundStyle(PCSNTheme.lime)
                 }
             } else if let err = clip.errorMessage {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(PCSNTheme.danger)
-                    .lineLimit(2)
+                HStack(spacing: 8) {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(PCSNTheme.danger)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        onRetryProcess()
+                    } label: {
+                        Label("Retry", systemImage: "arrow.clockwise")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(PCSNTheme.danger.opacity(0.2))
+                            .foregroundStyle(PCSNTheme.danger)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             } else if let summary = clip.analysis?.summary {
                 Text(summary)
                     .font(.caption)

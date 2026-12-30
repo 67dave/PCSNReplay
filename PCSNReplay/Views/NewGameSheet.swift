@@ -10,9 +10,11 @@ struct NewGameSheet: View {
     @State private var format: GameFormat = .freeForAllOneBall
     @State private var courseName: String = "Auto-Detect"
     @State private var isRated: Bool = false
+    @State private var isHistorical: Bool = false
+    @State private var playedDate: Date = Date()
     @State private var players: [PlayerBall] = []
 
-    private let knownCourses = ["Auto-Detect", "Dino Valley", "Episode 4 Lawn", "Custom Course"]
+    private let knownCourses = ["Auto-Detect", "Pyramids", "Dino Valley", "Tour Championship", "Garden", "Episode 4 Lawn", "Custom Course"]
     private let quickNames = ["Dave", "Mike VR", "V1ctor", "First Poison", "Frances", "Mary", "Bob", "Pete"]
 
     init(editingGame: CroquetGame? = nil) {
@@ -22,6 +24,8 @@ struct NewGameSheet: View {
             _format = State(initialValue: game.format)
             _courseName = State(initialValue: game.courseName.isEmpty ? "Auto-Detect" : game.courseName)
             _isRated = State(initialValue: game.isRated)
+            _isHistorical = State(initialValue: game.isHistorical == true)
+            _playedDate = State(initialValue: game.playedDate ?? game.createdAt)
             _players = State(initialValue: game.orderedPlayers)
         }
     }
@@ -42,6 +46,10 @@ struct NewGameSheet: View {
                         }
                     }
                     Toggle("Rated Match", isOn: $isRated)
+                    Toggle("Old / Historical Game", isOn: $isHistorical)
+                    if isHistorical {
+                        DatePicker("Date Played", selection: $playedDate, displayedComponents: .date)
+                    }
                 }
 
                 Section {
@@ -178,7 +186,8 @@ struct NewGameSheet: View {
             }
             return copy
         }
-        let defaultTitle = CroquetGame.defaultTitle(players: cleanedPlayers, date: editingGame?.createdAt ?? Date())
+        let titleDate = isHistorical ? playedDate : (editingGame?.createdAt ?? Date())
+        let defaultTitle = CroquetGame.defaultTitle(players: cleanedPlayers, date: titleDate)
         let finalTitle = trimmedTitle.isEmpty ? defaultTitle : trimmedTitle
 
         if var existing = editingGame {
@@ -187,6 +196,8 @@ struct NewGameSheet: View {
             existing.format = format
             existing.courseName = courseName
             existing.isRated = isRated
+            existing.isHistorical = isHistorical ? true : nil
+            existing.playedDate = isHistorical ? playedDate : nil
             existing.players = cleanedPlayers
             if playersChanged {
                 existing.playersLockedByUser = true
@@ -202,9 +213,11 @@ struct NewGameSheet: View {
                 format: format,
                 courseName: courseName,
                 isRated: isRated,
-                status: .ongoing,
+                status: isHistorical ? .finished : .ongoing,
                 players: cleanedPlayers,
-                currentTurnColor: cleanedPlayers.sorted { $0.ballColor.orderIndex < $1.ballColor.orderIndex }.first?.ballColor
+                currentTurnColor: cleanedPlayers.sorted { $0.ballColor.orderIndex < $1.ballColor.orderIndex }.first?.ballColor,
+                isHistorical: isHistorical ? true : nil,
+                playedDate: isHistorical ? playedDate : nil
             )
             store.addGame(game)
         }

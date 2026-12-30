@@ -187,7 +187,16 @@ final class PCSNReplayTests: XCTestCase {
         XCTAssertEqual(ft, 14)
         XCTAssertEqual(OnDeviceHUDAnalyzer.parseShotsLeft("2 SHOTS"), 2)
         XCTAssertEqual(OnDeviceHUDAnalyzer.extractCallout("NICE! WICKET CLEARED"), "WICKET CLEARED")
-        XCTAssertEqual(OnDeviceHUDAnalyzer.extractCallout("YELLOW CONTACT +2"), "YELLOW CONTACT")
+        XCTAssertEqual(OnDeviceHUDAnalyzer.extractCallout("YELLOW CONTACT"), "")
+        XCTAssertEqual(OnDeviceHUDAnalyzer.extractSwingContact("YELLOW CONTACT"), "Yellow Contact")
+        XCTAssertEqual(OnDeviceHUDAnalyzer.extractSwingContact("GREEN CONTACT"), "Green Contact")
+        XCTAssertEqual(OnDeviceHUDAnalyzer.parseBarGoal("HUNT RED • 12 FT"), "hunt")
+        XCTAssertEqual(OnDeviceHUDAnalyzer.parseBarGoal("POISON STAKE • 9 FT"), "stake")
+        XCTAssertEqual(OnDeviceHUDAnalyzer.parseBarGoal("TURN STAKE • 4 FT"), "turn")
+        let banner = OnDeviceHUDAnalyzer.parseReplayBanner("REPLAYING MIKE VR'S TURN - 2 OF 4")
+        XCTAssertEqual(banner?.player, "MIKE VR")
+        XCTAssertEqual(banner?.shotIndex, 2)
+        XCTAssertEqual(banner?.total, 4)
     }
 
     func testRulesDoesNotSpamErrorsOnTurnMarkersChimesAndMapPass() {

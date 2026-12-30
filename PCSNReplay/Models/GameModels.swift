@@ -92,6 +92,8 @@ struct CroquetGame: Codable, Identifiable, Hashable {
     var serverGameID: Int?
     var playersLockedByUser: Bool?
     var playersHandSetAt: Date?
+    var isHistorical: Bool?
+    var playedDate: Date?
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
     var replayIDs: [UUID] = []

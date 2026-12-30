@@ -113,26 +113,58 @@ struct GamesListView: View {
                         if store.games.isEmpty {
                             emptyStateCard
                         } else {
-                            BroadcastSectionHeader(
-                                title: "Broadcast Matches",
-                                trailingText: "\(store.games.count) tracked"
-                            )
-                            .padding(.top, 4)
+                            let activeGames = store.games.filter { $0.isHistorical != true }
+                            let historicalGames = store.games.filter { $0.isHistorical == true }
 
-                            LazyVStack(spacing: 12) {
-                                ForEach(store.games) { game in
-                                    NavigationLink(value: game.id) {
-                                        GameCardRow(
-                                            game: game,
-                                            clipCount: store.clips(for: game.id).count
-                                        )
+                            if !activeGames.isEmpty {
+                                BroadcastSectionHeader(
+                                    title: "Broadcast Matches",
+                                    trailingText: "\(activeGames.count) live"
+                                )
+                                .padding(.top, 4)
+
+                                LazyVStack(spacing: 12) {
+                                    ForEach(activeGames) { game in
+                                        NavigationLink(value: game.id) {
+                                            GameCardRow(
+                                                game: game,
+                                                clipCount: store.clips(for: game.id).count
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .contextMenu {
+                                            Button(role: .destructive) {
+                                                store.deleteGame(game)
+                                            } label: {
+                                                Label("Delete Game", systemImage: "trash")
+                                            }
+                                        }
                                     }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        Button(role: .destructive) {
-                                            store.deleteGame(game)
-                                        } label: {
-                                            Label("Delete Game", systemImage: "trash")
+                                }
+                            }
+
+                            if !historicalGames.isEmpty {
+                                BroadcastSectionHeader(
+                                    title: "Historical / Old Games",
+                                    trailingText: "\(historicalGames.count) archived"
+                                )
+                                .padding(.top, 8)
+
+                                LazyVStack(spacing: 12) {
+                                    ForEach(historicalGames) { game in
+                                        NavigationLink(value: game.id) {
+                                            GameCardRow(
+                                                game: game,
+                                                clipCount: store.clips(for: game.id).count
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .contextMenu {
+                                            Button(role: .destructive) {
+                                                store.deleteGame(game)
+                                            } label: {
+                                                Label("Delete Game", systemImage: "trash")
+                                            }
                                         }
                                     }
                                 }

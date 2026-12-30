@@ -53,6 +53,8 @@ final class AppStore: ObservableObject {
     @Published var games: [CroquetGame] = []
     @Published var clips: [ReplayClip] = []
     @Published var progressByClip: [UUID: String] = [:]
+    @Published var batchQueueStatus: String? = nil
+    @Published var batchQueueProgress: Double? = nil
     @Published var isLoaded: Bool = false
 
     // Settings persisted in UserDefaults
@@ -366,31 +368,43 @@ final class AppStore: ObservableObject {
     @discardableResult
     func importVideos(from items: [PhotosPickerItem], into gameID: UUID) async -> ImportSummary {
         var summary = ImportSummary()
+        guard !items.isEmpty else { return summary }
 
-        // Ensure any older clips in this game have a contentHash so duplicates are caught even against pre-existing clips
+        // Ensure any older clips have a contentHash so duplicates are caught across games too (#436)
         await backfillHashesIfNeeded(for: gameID)
+
+        let totalSelected = items.count
+        var stagedClipIDs: [UUID] = []
+
+        // Phase 1: Stage & insert ALL selected clips right away so Dave sees the full queue immediately (#451)
+        if totalSelected > 1 {
+            batchQueueStatus = "Preparing \(totalSelected) clips — keep app open…"
+            batchQueueProgress = 0.05
+        }
 
         for (offset, item) in items.enumerated() {
             do {
-                // Fast check 1: Photos asset identifier match within this game
+                // Cross-game duplicate check 1: Photos asset identifier
                 if let assetID = item.itemIdentifier,
-                   let existing = clips.first(where: { $0.gameID == gameID && $0.photoAssetIdentifier == assetID }) {
-                    summary.skippedDuplicateLabels.append(existing.label)
+                   let existing = clips.first(where: { $0.photoAssetIdentifier == assetID }) {
+                    let gameSuffix = existing.gameID == gameID ? "" : " (in \(game(for: existing.gameID)?.title ?? "another game"))"
+                    summary.skippedDuplicateLabels.append("\(existing.label)\(gameSuffix)")
                     continue
                 }
 
                 guard let movie = try await item.loadTransferable(type: ImportedMovieFile.self) else { continue }
 
-                // Fast check 2: Streaming SHA-256 content hash match within this game
+                // Cross-game duplicate check 2: Streaming SHA-256 content hash
                 let fileURL = movie.url
                 let hash = await Task.detached(priority: .userInitiated) {
                     Self.sha256Hex(of: fileURL)
                 }.value
 
                 if let hash,
-                   let existing = clips.first(where: { $0.gameID == gameID && $0.contentHash == hash }) {
+                   let existing = clips.first(where: { $0.contentHash == hash }) {
                     try? FileManager.default.removeItem(at: fileURL)
-                    summary.skippedDuplicateLabels.append(existing.label)
+                    let gameSuffix = existing.gameID == gameID ? "" : " (in \(game(for: existing.gameID)?.title ?? "another game"))"
+                    summary.skippedDuplicateLabels.append("\(existing.label)\(gameSuffix)")
                     continue
                 }
 
@@ -420,19 +434,48 @@ final class AppStore: ObservableObject {
                 )
 
                 clips.insert(clip, at: 0)
+                progressByClip[clipID] = "Waiting in queue…"
                 if let gIdx = games.firstIndex(where: { $0.id == gameID }) {
                     games[gIdx].replayIDs.append(clipID)
                     games[gIdx].updatedAt = Date()
                 }
+                stagedClipIDs.append(clipID)
                 summary.addedCount += 1
                 save()
-
-                await processClipOnDevice(clipID: clipID)
             } catch {
-                // Keep importing remaining clips if one fails
                 print("Import error: \(error.localizedDescription)")
             }
         }
+
+        // Phase 2: Process (and auto-sync if At Laptop mode) each staged clip one by one with live banner (#451)
+        let count = stagedClipIDs.count
+        for (idx, clipID) in stagedClipIDs.enumerated() {
+            if count > 1 {
+                batchQueueStatus = "Clip \(idx + 1) of \(count) — keep this open"
+                batchQueueProgress = Double(idx) / Double(count)
+            }
+            await processClipOnDevice(clipID: clipID)
+            if count > 1 && idx + 1 < count && autoSyncToBNSN && hasBNSNConnection {
+                // Polite breather between auto-synced clips so nginx rate limits are never hit (#471)
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
+
+        if count > 1 {
+            batchQueueProgress = 1.0
+            batchQueueStatus = "All \(count) clips are in."
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if self.batchQueueStatus == "All \(count) clips are in." {
+                    self.batchQueueStatus = nil
+                    self.batchQueueProgress = nil
+                }
+            }
+        } else {
+            batchQueueStatus = nil
+            batchQueueProgress = nil
+        }
+
         return summary
     }
 
@@ -954,11 +997,18 @@ final class AppStore: ObservableObject {
         }
 
         if !files.isEmpty {
+            progressByClip[clipID] = "Uploading replay to bnsn.online…"
             try await bnsnCloudService.uploadPCSNReplayFiles(
                 serverReplayID: cloudReplay.id,
                 note: "iPhone PCSN Studio: \(clip.label)",
-                files: files
+                files: files,
+                onRetryStatus: { status in
+                    Task { @MainActor [weak self] in
+                        self?.progressByClip[clipID] = status
+                    }
+                }
             )
+            progressByClip[clipID] = nil
         }
 
         if let freshIdx = clips.firstIndex(where: { $0.id == clipID }) {
@@ -1005,13 +1055,34 @@ final class AppStore: ObservableObject {
             return "All \(allClips.count) clip\(allClips.count == 1 ? "" : "s") already synced to Game #\(cloudGame.id)."
         }
 
-        for clip in toSync {
-            _ = try await syncSingleClipToBNSN(clipID: clip.id, includeRawVideo: includeRawVideos)
+        var failedLabels: [String] = []
+        let total = toSync.count
+        for (idx, clip) in toSync.enumerated() {
+            if total > 1 {
+                batchQueueStatus = "Syncing clip \(idx + 1) of \(total) — keep this open"
+                batchQueueProgress = Double(idx) / Double(total)
+            }
+            do {
+                _ = try await syncSingleClipToBNSN(clipID: clip.id, includeRawVideo: includeRawVideos)
+            } catch {
+                progressByClip[clip.id] = nil
+                failedLabels.append("\(clip.label): \(error.localizedDescription)")
+            }
+            if idx + 1 < total {
+                // Polite breather between clips to stay comfortably under nginx rate limits (#471)
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
         }
+        batchQueueStatus = nil
+        batchQueueProgress = nil
         await refreshPCSNBroadcasts()
-        let skipped = allClips.count - toSync.count
+
+        if !failedLabels.isEmpty {
+            throw BNSNCloudService.CloudError.invalidPayload("Some clips could not sync (tap NOT SYNCED to retry): \(failedLabels.joined(separator: "; "))")
+        }
+        let skipped = allClips.count - total
         let skipNote = skipped > 0 ? " (\(skipped) already up to date)" : ""
-        return "Synced \(toSync.count) clip\(toSync.count == 1 ? "" : "s") to Game #\(cloudGame.id)\(skipNote)."
+        return "Synced \(total) clip\(total == 1 ? "" : "s") to Game #\(cloudGame.id)\(skipNote)."
     }
 
     /// Syncs a clip + its raw video first (per Website #197), then sends a handoff message to the chosen chat on `bnsn.online`.

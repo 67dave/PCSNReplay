@@ -194,14 +194,11 @@ struct BNSNCloudService {
         req.timeoutInterval = 180
         req.httpBody = body
 
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw CloudError.invalidPayload("No HTTP response")
-        }
+        let (data, http) = try await sendWithRetry(req)
         if (200..<300).contains(http.statusCode) {
             return
         }
-        let message = parseErrorMessage(data)
+        let message = parseErrorMessage(data, statusCode: http.statusCode)
         // Per MAC-APP-FORMAT.md: "Sending the same file again is refused with 'already has that file'; treat that as done."
         if message.lowercased().contains("already has that file") {
             return
@@ -503,10 +500,9 @@ struct BNSNCloudService {
         let payload: [String: Any] = ["game": serverGameID ?? "none"]
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw CloudError.httpError(code, parseErrorMessage(data))
+        let (data, http) = try await sendWithRetry(req)
+        guard (200..<300).contains(http.statusCode) else {
+            throw CloudError.httpError(http.statusCode, parseErrorMessage(data, statusCode: http.statusCode))
         }
     }
 
@@ -564,11 +560,12 @@ struct BNSNCloudService {
         return parsed
     }
 
-    /// Uploads files (stills, sounds.csv, report.md, shots.json, and/or raw video) to a `pcsn_replay=<id>`.
+    /// Uploads files (stills, sounds.csv, report.md, shots.json, turns.json, and/or raw video) to a `pcsn_replay=<id>`.
     func uploadPCSNReplayFiles(
         serverReplayID: Int,
         note: String,
-        files: [(name: String, data: Data, mimeType: String)]
+        files: [(name: String, data: Data, mimeType: String)],
+        onRetryStatus: (@Sendable (String) -> Void)? = nil
     ) async throws {
         guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
         guard let url = URL(string: "\(cleanBase)/bnadmin/handoffs/post") else {
@@ -602,12 +599,9 @@ struct BNSNCloudService {
         req.timeoutInterval = 300
         req.httpBody = body
 
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw CloudError.invalidPayload("No HTTP response")
-        }
+        let (data, http) = try await sendWithRetry(req, onRetryStatus: onRetryStatus)
         if (200..<300).contains(http.statusCode) { return }
-        let message = parseErrorMessage(data)
+        let message = parseErrorMessage(data, statusCode: http.statusCode)
         if message.lowercased().contains("already has that file") { return }
         throw CloudError.httpError(http.statusCode, message)
     }
@@ -745,8 +739,7 @@ struct BNSNCloudService {
         req.timeoutInterval = 30
         req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": current.version, "content": merged])
 
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else { return }
+        let (data, http) = try await sendWithRetry(req)
         if http.statusCode == 409,
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let cur = root["current"] as? [String: Any],
@@ -754,57 +747,67 @@ struct BNSNCloudService {
             let curContent = (cur["content"] as? [String: Any]) ?? [:]
             let reMerged = mergeContent(existing: curContent)
             req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": curVer, "content": reMerged])
-            _ = try await URLSession.shared.data(for: req)
+            _ = try await sendWithRetry(req)
         }
     }
 
-    /// Saves the versioned `/save` JSON object on a PCSN game (`PUT /bnadmin/api/pcsn/games/<id>/save`).
-    func savePCSNGameJSON(serverGameID: Int, baseVersion: Int = 0, content: [String: Any]) async throws {
+    /// Reads the current `/save` JSON object & version on a PCSN replay (`GET /bnadmin/api/pcsn/replays/<id>/save`).
+    func fetchPCSNReplaySave(serverReplayID: Int) async throws -> (version: Int, content: [String: Any]) {
         guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
-        let urlStr = "\(cleanBase)/bnadmin/api/pcsn/games/\(serverGameID)/save"
-        guard let url = URL(string: urlStr) else { throw CloudError.invalidURL(urlStr) }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "PUT"
-        req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 30
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": baseVersion, "content": content])
-
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else { return }
-        if http.statusCode == 409,
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let cur = root["current"] as? [String: Any],
-           let curVer = intVal(cur["version"]) {
-            req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": curVer, "content": content])
-            _ = try await URLSession.shared.data(for: req)
+        let data = try await get(urlString: "\(cleanBase)/bnadmin/api/pcsn/replays/\(serverReplayID)/save")
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (0, [:])
         }
+        let ver = intVal(root["version"]) ?? 0
+        let content = (root["content"] as? [String: Any]) ?? [:]
+        return (ver, content)
     }
 
-    /// Saves the versioned `/save` JSON object on a PCSN replay (`PUT /bnadmin/api/pcsn/replays/<id>/save`).
+    /// Read-merge-writes `/bnadmin/api/pcsn/replays/<id>/save` preserving Mac BNSN Studio fields (`hud_events`, `recap_by`, etc. per #465).
     func savePCSNReplayJSON(serverReplayID: Int, baseVersion: Int = 0, content: [String: Any]) async throws {
         guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
         let urlStr = "\(cleanBase)/bnadmin/api/pcsn/replays/\(serverReplayID)/save"
         guard let url = URL(string: urlStr) else { throw CloudError.invalidURL(urlStr) }
 
+        func mergeReplayContent(existing: [String: Any]) -> [String: Any] {
+            var merged = existing
+            for (k, v) in content {
+                merged[k] = v
+            }
+            // Per BNSN Studio #465: preserve `hud_events` if already written, and never overwrite Mac's `BNSN Studio` recap
+            if let existingHud = existing["hud_events"], merged["hud_events"] == nil {
+                merged["hud_events"] = existingHud
+            }
+            if let existingBy = existing["recap_by"] as? String,
+               existingBy.caseInsensitiveCompare("BNSN Studio") == .orderedSame,
+               let existingRecap = existing["recap"] {
+                merged["recap"] = existingRecap
+                merged["recap_by"] = existingBy
+            } else if merged["recap"] != nil {
+                merged["recap_by"] = "PCSN Studio iOS"
+            }
+            return merged
+        }
+
+        let current: (version: Int, content: [String: Any]) = (try? await fetchPCSNReplaySave(serverReplayID: serverReplayID)) ?? (version: baseVersion, content: [:])
+        let merged = mergeReplayContent(existing: current.content)
+
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
         req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.timeoutInterval = 30
-        let payload: [String: Any] = ["base_version": baseVersion, "content": content]
-        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": current.version, "content": merged])
 
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else { return }
-        // If 409 stale, retry once with the server's current version
+        let (data, http) = try await sendWithRetry(req)
         if http.statusCode == 409,
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let cur = root["current"] as? [String: Any],
            let curVer = intVal(cur["version"]) {
-            req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": curVer, "content": content])
-            _ = try await URLSession.shared.data(for: req)
+            let curContent = (cur["content"] as? [String: Any]) ?? [:]
+            let reMerged = mergeReplayContent(existing: curContent)
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": curVer, "content": reMerged])
+            _ = try await sendWithRetry(req)
         }
     }
 
@@ -826,11 +829,24 @@ struct BNSNCloudService {
 
         let playersArr: [[String: Any]] = game.orderedPlayers.map { p in
             let syncedWicket = max(p.nextWicket, highestWicketByColor[p.ballColor] ?? p.nextWicket)
+            let nextVal: Any = p.isEliminated ? "out" : (p.isPoison ? "poison" : (syncedWicket == 15 ? ("stake" as Any) : (syncedWicket as Any)))
             return [
                 "color": p.ballColor.rawValue.uppercased(),
                 "ball": p.ballColor.rawValue,
                 "name": p.playerName,
-                "wicket": syncedWicket
+                "wicket": syncedWicket,
+                "next": nextVal
+            ]
+        }
+
+        // Send all balls explicitly for 2-ball games (#442)
+        let ballsArr: [[String: Any]] = game.orderedPlayers.map { p in
+            let syncedWicket = max(p.nextWicket, highestWicketByColor[p.ballColor] ?? p.nextWicket)
+            let nextVal: Any = p.isEliminated ? "out" : (p.isPoison ? "poison" : (syncedWicket == 15 ? ("stake" as Any) : (syncedWicket as Any)))
+            return [
+                "ball": p.ballColor.rawValue,
+                "name": p.playerName,
+                "next": nextVal
             ]
         }
 
@@ -861,7 +877,7 @@ struct BNSNCloudService {
 
         var root: [String: Any] = [
             "schema_version": 1,
-            "script_version": "iOS-1.2.1",
+            "script_version": "iOS-1.2.2",
             "video": clip.originalFilename,
             "duration": ((clip.artifacts?.durationSeconds ?? 0) * 10.0).rounded() / 10.0,
             "chimes": chimeCount,
@@ -869,6 +885,7 @@ struct BNSNCloudService {
             "end": clip.artifacts?.usableEnd ?? (clip.artifacts?.durationSeconds ?? 0),
             "audio_silent": audioSilent,
             "players": playersArr,
+            "balls": ballsArr,
             "events": eventsArr,
             "maps": mapsArr,
             "needs_person": needsPerson
@@ -884,6 +901,7 @@ struct BNSNCloudService {
         // Website v0.225 Full Details & PCSN Prep fields (#234)
         if let analysis = clip.analysis {
             root["recap"] = analysis.summary
+            root["recap_by"] = "PCSN Studio iOS"
             root["highlights"] = analysis.highlights
                 .sorted { $0.rank < $1.rank }
                 .map { h in
@@ -956,12 +974,9 @@ struct BNSNCloudService {
         req.timeoutInterval = 30
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw CloudError.invalidPayload("No HTTP response")
-        }
+        let (data, http) = try await sendWithRetry(req)
         guard (200..<300).contains(http.statusCode) else {
-            throw CloudError.httpError(http.statusCode, parseErrorMessage(data))
+            throw CloudError.httpError(http.statusCode, parseErrorMessage(data, statusCode: http.statusCode))
         }
         return data
     }
@@ -1018,7 +1033,32 @@ struct BNSNCloudService {
         )
     }
 
-    // MARK: - HTTP & Parsing Helpers
+    // MARK: - HTTP & Parsing Helpers (With 429/503 Auto-Retry per #471)
+
+    /// Executes an HTTP request with automatic backoff on 429 Too Many Requests / 503 Service Unavailable.
+    /// Honors `Retry-After` if provided; otherwise waits 5s, 15s, 30s, 60s before failing cleanly.
+    private func sendWithRetry(
+        _ req: URLRequest,
+        onRetryStatus: (@Sendable (String) -> Void)? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
+        let backoffSeconds: [Double] = [5, 15, 30, 60]
+        var attempt = 0
+        while true {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                throw CloudError.invalidPayload("No HTTP response")
+            }
+            if (http.statusCode == 429 || http.statusCode == 503) && attempt < backoffSeconds.count {
+                let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+                let waitSec = max(1.0, min(90.0, retryAfter ?? backoffSeconds[attempt]))
+                onRetryStatus?("The server is busy, trying again in \(Int(waitSec))s…")
+                try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000))
+                attempt += 1
+                continue
+            }
+            return (data, http)
+        }
+    }
 
     private func get(urlString: String) async throws -> Data {
         guard let url = URL(string: urlString) else {
@@ -1030,22 +1070,30 @@ struct BNSNCloudService {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.timeoutInterval = 30
 
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw CloudError.invalidPayload("No HTTP response")
-        }
+        let (data, http) = try await sendWithRetry(req)
         guard (200..<300).contains(http.statusCode) else {
-            throw CloudError.httpError(http.statusCode, parseErrorMessage(data))
+            throw CloudError.httpError(http.statusCode, parseErrorMessage(data, statusCode: http.statusCode))
         }
         return data
     }
 
-    private func parseErrorMessage(_ data: Data) -> String {
+    private func parseErrorMessage(_ data: Data, statusCode: Int = 0) -> String {
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let msg = dict["message"] as? String {
+           let msg = dict["message"] as? String, !msg.isEmpty {
             return msg
         }
-        return String(data: data, encoding: .utf8)?.prefix(200).description ?? "Request failed"
+        if statusCode == 429 || statusCode == 503 {
+            return "The server is busy — please try again in a moment."
+        }
+        let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lower = raw.lowercased()
+        // Never show raw nginx HTML error pages (#471)
+        if lower.contains("<html") || lower.contains("<!doctype") || lower.contains("<title>") {
+            return statusCode == 429
+                ? "The server is busy — please try again in a moment."
+                : "Server returned an unexpected error (HTTP \(statusCode))."
+        }
+        return raw.isEmpty ? "Request failed" : String(raw.prefix(200))
     }
 
     private func parseBroadcastSummary(_ dict: [String: Any]) -> BNSNBroadcastSummary? {

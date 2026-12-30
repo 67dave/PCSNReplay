@@ -18,6 +18,7 @@ enum OnDeviceHUDAnalyzer {
         let visualMomentTimes: [Double]
         let audioSilent: Bool
         let hasDualMapPass: Bool
+        let detectedCourseName: String?
     }
 
     struct HUDEvent {
@@ -56,17 +57,20 @@ enum OnDeviceHUDAnalyzer {
             sustainedMapWindows.contains { t >= $0.0 && t <= $0.1 }
         }
 
-        // 1. Parse players/standings from detected map_NN.jpg frames via Apple Vision OCR
+        // 1. Parse players/standings & course from detected map_NN.jpg frames via Apple Vision OCR
         onProgress("Reading course map scoreboard (on-device)…")
         let mapPlayers = parseMapPlayers(mapImageURLs: mapImageURLs)
+        let detectedCourse = detectCourse(from: mapImageURLs)
 
-        // 2. Stream 1 fps frames to detect HUD turn colors, starbursts, wickets, distances, callouts & motion
+        // 2. Stream 1 fps frames to detect HUD turn colors (incl. Black/Yellow), swing-meter contact,
+        //    REPLAYING opponent banners, HUNT poison, stakes, wickets, distances, callouts & motion
         onProgress("Scanning HUD & shots at 1 fps (zero AI)…")
         let (hudEvents, visualMoments) = await scanHUDFrames(
             asset: asset,
             duration: duration,
             audioSilent: audioSilent,
-            sustainedMapWindows: sustainedMapWindows
+            sustainedMapWindows: sustainedMapWindows,
+            game: game
         )
 
         // 3. Merge audio chimes if voiced
@@ -104,7 +108,8 @@ enum OnDeviceHUDAnalyzer {
             events: merged,
             visualMomentTimes: visualMoments,
             audioSilent: audioSilent,
-            hasDualMapPass: hasDualMapPass
+            hasDualMapPass: hasDualMapPass,
+            detectedCourseName: detectedCourse
         )
     }
 
@@ -187,8 +192,16 @@ enum OnDeviceHUDAnalyzer {
         let playerNames = (scan.players.isEmpty ? game.orderedPlayers.map(\.playerName) : scan.players.map(\.playerName))
             .prefix(3)
             .joined(separator: " and ")
+        let effectiveCourse: String = {
+            if let detected = scan.detectedCourseName, !detected.isEmpty { return detected }
+            let c = game.courseName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if c.isEmpty || c.caseInsensitiveCompare("Auto-Detect") == .orderedSame || c.caseInsensitiveCompare("Custom Course") == .orderedSame {
+                return "the lawn"
+            }
+            return c
+        }()
         let openerText = PCSNPrepFormatter.applyHeyGenPronunciation(
-            "Welcome back to \(game.courseName), where \(playerNames.isEmpty ? "the field is" : "\(playerNames) are") locked in a tight battle."
+            "Welcome back to \(effectiveCourse), where \(playerNames.isEmpty ? "the field is" : "\(playerNames) are") locked in a tight battle."
         )
         let actionText = PCSNPrepFormatter.applyHeyGenPronunciation(
             topHighlight.map { "Watch this key moment at \(ShotEntry.formatTime($0.timestamp)): \($0.title)." }
@@ -198,7 +211,7 @@ enum OnDeviceHUDAnalyzer {
 
         let prep = PCSNBroadcastPrep(
             storyTitle: topHighlight?.title ?? "\(game.title) Highlights",
-            hookIdea: topHighlight?.whyItMatters ?? "Tight battle on \(game.courseName).",
+            hookIdea: topHighlight?.whyItMatters ?? "Tight battle on \(effectiveCourse).",
             alternateAngle: "Use 'Enhance with AI' anytime if you want a custom-written broadcast script.",
             targetDurationSeconds: 30,
             heyGenLines: [
@@ -207,7 +220,7 @@ enum OnDeviceHUDAnalyzer {
                 HeyGenLine(clipFilename: "PCSN-03-Signoff", section: "Sign-off", spokenText: signoffText, approxSeconds: 3.0, isOnCameraHost: true)
             ],
             editBeats: [
-                EditBeat(timeRange: "0:00–0:05", treatment: "Animated host opener (no score spoiler)", lowerThirdHeadline: game.courseName.uppercased(), sourceTimestamp: nil),
+                EditBeat(timeRange: "0:00–0:05", treatment: "Animated host opener (no score spoiler)", lowerThirdHeadline: effectiveCourse.uppercased(), sourceTimestamp: nil),
                 EditBeat(timeRange: "0:05–0:24", treatment: "Live gameplay on top, 3D course below", lowerThirdHeadline: topHighlight?.category.uppercased() ?? "KEY MOMENT", sourceTimestamp: topHighlight.map { ShotEntry.formatTime($0.timestamp) }),
                 EditBeat(timeRange: "0:24–0:26.5", treatment: "Full-screen 3D course standings", lowerThirdHeadline: "WHERE IT STANDS", sourceTimestamp: nil),
                 EditBeat(timeRange: "0:26.5–0:30.3", treatment: "Host sign-off + 3.8s registered PCSN outro", lowerThirdHeadline: "WHO'S OUT NEXT?", sourceTimestamp: nil)
@@ -216,9 +229,9 @@ enum OnDeviceHUDAnalyzer {
             spoilersToCrop: "Crop top scoreboard banner if this is an in-game 2x replay."
         )
 
-        let detectedInfo: DetectedGameInfo? = scan.players.isEmpty ? nil : DetectedGameInfo(
+        let detectedInfo: DetectedGameInfo? = (scan.players.isEmpty && scan.detectedCourseName == nil) ? nil : DetectedGameInfo(
             suggestedTitle: nil,
-            courseName: nil,
+            courseName: scan.detectedCourseName,
             format: nil,
             isRated: nil,
             players: scan.players
@@ -245,7 +258,8 @@ enum OnDeviceHUDAnalyzer {
         asset: AVURLAsset,
         duration: Double,
         audioSilent: Bool,
-        sustainedMapWindows: [(Double, Double)]
+        sustainedMapWindows: [(Double, Double)],
+        game: CroquetGame
     ) async -> ([HUDEvent], [Double]) {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -263,6 +277,8 @@ enum OnDeviceHUDAnalyzer {
         var prevDist: Int? = nil
         var prevCallout: String = ""
         var lastCalloutT: Double = -10.0
+        var lastSwingT: Double = -10.0
+        var prevRecapShot: String = ""
         var prevLawnLuma: [UInt8]? = nil
         var lastMotionT: Double = -10.0
 
@@ -273,18 +289,58 @@ enum OnDeviceHUDAnalyzer {
             let cm = CMTime(seconds: t, preferredTimescale: 600)
             guard let cg = try? await generator.image(at: cm).image else { continue }
 
-            guard let color = detectTurnColor(cg) else {
-                prevLawnLuma = nil
-                continue
-            }
-
-            let starburst = hasRedStarburst(cg)
-
-            // Bottom HUD bar OCR (y = 84%..90%)
+            // Bottom HUD bar OCR first so we know if a real gameplay HUD bar is visible (needed for Black bar detection!)
             let barCrop = cropNormalized(cg, x: 0.0, y: 0.84, w: 1.0, h: 0.07)
             let barText = barCrop.map { recognizeText($0, fast: true) } ?? ""
             let (wk, ft) = parseWicketAndDist(barText)
             let shotsLeft = parseShotsLeft(barText)
+            let barGoal = parseBarGoal(barText)
+            let hasHUDText = (shotsLeft != nil || wk != nil || ft != nil || barGoal != nil)
+
+            guard let barColor = detectTurnColor(cg, allowBlack: hasHUDText) else {
+                prevLawnLuma = nil
+                continue
+            }
+
+            // Check opponent replay banner ("REPLAYING MIKE VR'S TURN - 1 OF 4") — per croquet_read.py (#445)
+            // During an opponent's replay, the bottom bar already shows the NEXT player's ball!
+            let bannerCrop = cropNormalized(cg, x: 0.18, y: 0.15, w: 0.66, h: 0.06)
+            let bannerText = bannerCrop.map { recognizeText($0, fast: true) } ?? ""
+            if let recap = parseReplayBanner(bannerText) {
+                let recapKey = "\(recap.player)-\(recap.shotIndex)-\(recap.total)"
+                if recapKey != prevRecapShot {
+                    prevRecapShot = recapKey
+                    // Attribute to opponent's ball (match by name or previous ball in order)
+                    let recapBall: BallColor = game.orderedPlayers.first(where: {
+                        $0.playerName.localizedCaseInsensitiveContains(recap.player)
+                    })?.ballColor ?? previousBallColor(before: barColor, in: game)
+                    hudEvents.append(HUDEvent(
+                        time: (t * 10.0).rounded() / 10.0,
+                        ballColor: recapBall,
+                        eventLabel: "Opponent Replay: \(recap.player) (\(recap.shotIndex)/\(recap.total))",
+                        wicket: nil,
+                        distanceFt: nil,
+                        shotsLeft: nil,
+                        sure: true,
+                        detail: "REPLAYING \(recap.player.uppercased())'S TURN \(recap.shotIndex) OF \(recap.total)",
+                        clearedWicket: nil,
+                        hitBall: nil,
+                        becamePoison: false,
+                        isMapPass: false
+                    ))
+                }
+                continue
+            } else {
+                prevRecapShot = ""
+            }
+
+            let color = barColor
+            let starburst = hasRedStarburst(cg)
+
+            // Swing-meter quality label ("GREEN / YELLOW / RED CONTACT") at left mid-screen (#445)
+            // This is a 1-per-swing shot counter, NOT a ball hit!
+            let swingCrop = cropNormalized(cg, x: 0.05, y: 0.40, w: 0.45, h: 0.08)
+            let swingContact = swingCrop.flatMap { extractSwingContact(recognizeText($0, fast: true)) }
 
             // Mid-screen callout OCR only on starburst, turn switch, or wicket change
             var callout = ""
@@ -318,16 +374,16 @@ enum OnDeviceHUDAnalyzer {
             var sure = true
             var clearedWk: Int? = nil
             var hitBall: BallColor? = nil
-            var becamePoison = false
+            var becamePoison = (barGoal == "hunt")
 
-            if !callout.isEmpty && (callout != prevCallout || (t - lastCalloutT) > 3.0) {
+            if let swing = swingContact, (t - lastSwingT) > 1.5 {
+                evLabel = "Swing (\(swing))"
+                lastSwingT = t
+            } else if !callout.isEmpty && (callout != prevCallout || (t - lastCalloutT) > 3.0) {
                 evLabel = callout
                 prevCallout = callout
                 lastCalloutT = t
                 if callout == "WICKET CLEARED", let w = prevWicket ?? wk { clearedWk = w }
-                if callout == "YELLOW CONTACT" { hitBall = .yellow }
-                if callout == "BLUE CONTACT" { hitBall = .blue }
-                if callout == "RED CONTACT" { hitBall = .red }
                 if callout == "POISON!" {
                     // A ball can only become poison after wicket 14 — never while the HUD shows wicket 1..13
                     let knownWicket = wk ?? lastWicketByColor[color]
@@ -354,7 +410,15 @@ enum OnDeviceHUDAnalyzer {
 
             if !evLabel.isEmpty {
                 var details: [String] = []
-                if let w = wk { details.append("Wicket \(w)") }
+                if barGoal == "hunt" {
+                    details.append("HUNT (POISON)")
+                } else if barGoal == "stake" {
+                    details.append("POISON STAKE")
+                } else if barGoal == "turn" {
+                    details.append("TURN STAKE")
+                } else if let w = wk {
+                    details.append("Wicket \(w)")
+                }
                 if let f = ft { details.append("\(f) ft") }
                 if let sl = shotsLeft { details.append(sl == 1 ? "1 SHOT" : "\(sl) SHOTS") }
 
@@ -391,6 +455,14 @@ enum OnDeviceHUDAnalyzer {
         }
 
         return (hudEvents, visualMoments)
+    }
+
+    private static func previousBallColor(before color: BallColor, in game: CroquetGame) -> BallColor {
+        let ordered = game.orderedPlayers.map(\.ballColor)
+        if let idx = ordered.firstIndex(of: color), !ordered.isEmpty {
+            return ordered[(idx - 1 + ordered.count) % ordered.count]
+        }
+        return color == .blue ? .red : .blue
     }
 
     // MARK: - Map Scoreboard OCR (`map_NN.jpg`) — Reads Actual Pixel Color Per Panel (Fixes #376)
@@ -430,7 +502,7 @@ enum OnDeviceHUDAnalyzer {
                     curColor = boxColor
                 }
 
-                let isPoisonStatusLine = (up == "POISON" || up == "POISON!" || up == "POISONED" || up.hasPrefix("POISON ") || up.hasSuffix(" POISON"))
+                let isPoisonStatusLine = (up == "POISON" || up == "POISON!" || up == "POISONED" || up.hasPrefix("POISON ") || up.hasSuffix(" POISON") || up.contains("HUNT"))
                     && !up.contains("POISON CROQUET")
                     && !up.contains("POISON STAKE")
 
@@ -551,7 +623,43 @@ enum OnDeviceHUDAnalyzer {
         return cg.cropping(to: rect)
     }
 
-    private static func detectTurnColor(_ cg: CGImage) -> BallColor? {
+    /// Detects the course from map_NN.jpg frames using `croquet_read.py`'s `ground(im)` color rules (#442, #445).
+    private static func detectCourse(from mapImageURLs: [URL]) -> String? {
+        for url in mapImageURLs.reversed() {
+            guard let img = UIImage(contentsOfFile: url.path),
+                  let cg = img.cgImage,
+                  let patch = cropNormalized(cg, x: 0.07, y: 0.11, w: 0.86, h: 0.25),
+                  let rgba = extractRGBA(patch) else { continue }
+            let count = patch.width * patch.height
+            guard count > 0 else { continue }
+            var sumR = 0, sumG = 0
+            var sandHits = 0, pondHits = 0
+            for i in stride(from: 0, to: count * 4, by: 4) {
+                let r = Int(rgba[i]), g = Int(rgba[i + 1]), b = Int(rgba[i + 2])
+                sumR += r
+                sumG += g
+                if r > 125 && g > 78 && g < 155 && b < 100 && (r - g) > 22 && (g - b) > 25 {
+                    sandHits += 1
+                }
+                if b > 115 && b < 185 && g > 85 && g < 155 && r < 85 {
+                    pondHits += 1
+                }
+            }
+            let rMean = Double(sumR) / Double(count)
+            let gMean = Double(sumG) / Double(count)
+            if rMean > gMean + 20.0 {
+                return "Pyramids"
+            }
+            let sandFrac = Double(sandHits) / Double(count)
+            let pondFrac = Double(pondHits) / Double(count)
+            if sandFrac > 0.025 && pondFrac > 0.012 {
+                return "Tour Championship"
+            }
+        }
+        return nil
+    }
+
+    private static func detectTurnColor(_ cg: CGImage, allowBlack: Bool = false) -> BallColor? {
         guard let bar = cropNormalized(cg, x: 0.0, y: 0.84, w: 1.0, h: 0.06) else { return nil }
         guard let rgba = extractRGBA(bar) else { return nil }
         let count = bar.width * bar.height
@@ -562,14 +670,18 @@ enum OnDeviceHUDAnalyzer {
         var yellowHits = 0
         var greenHits = 0
         var orangeHits = 0
+        var blackHits = 0
 
         for i in stride(from: 0, to: count * 4, by: 4) {
             let r = Int(rgba[i]), g = Int(rgba[i + 1]), b = Int(rgba[i + 2])
-            if r > 135 && (r - g) > 55 && (r - b) > 55 {
+            let hi = max(r, max(g, b))
+            if hi < 48 {
+                blackHits += 1
+            } else if r > 135 && (r - g) > 55 && (r - b) > 55 {
                 redHits += 1
             } else if b > 135 && (b - r) > 50 && (b - g) > 15 {
                 blueHits += 1
-            } else if r > 170 && g > 150 && b < 80 {
+            } else if r > 175 && g > 140 && b < 85 {
                 yellowHits += 1
             } else if g > 135 && (g - r) > 40 && (g - b) > 40 {
                 greenHits += 1
@@ -579,15 +691,19 @@ enum OnDeviceHUDAnalyzer {
         }
 
         let total = Double(count)
-        let candidates: [(BallColor, Double)] = [
+        let colored: [(BallColor, Double)] = [
             (.red, Double(redHits) / total),
             (.blue, Double(blueHits) / total),
             (.yellow, Double(yellowHits) / total),
             (.green, Double(greenHits) / total),
             (.orange, Double(orangeHits) / total)
         ]
-        if let best = candidates.max(by: { $0.1 < $1.1 }), best.1 > 0.24 {
+        if let best = colored.max(by: { $0.1 < $1.1 }), best.1 > 0.22 {
             return best.0
+        }
+        // Black ball turns have a solid dark bar (only accepted when HUD text is present so dark menus don't trigger it, #445)
+        if allowBlack && (Double(blackHits) / total) > 0.35 {
+            return .black
         }
         return nil
     }
@@ -662,15 +778,48 @@ enum OnDeviceHUDAnalyzer {
         return nil
     }
 
+    /// Parses special bar goals from `croquet_read.py` (`HUNT`, `POISON STAKE`, `TURN STAKE`).
+    static func parseBarGoal(_ text: String) -> String? {
+        let up = text.uppercased()
+        if up.contains("HUNT") { return "hunt" }
+        if up.contains("POISON STAKE") { return "stake" }
+        if up.contains("TURN STAKE") { return "turn" }
+        return nil
+    }
+
+    /// Parses opponent replay banner (`REPLAYING MIKE VR'S TURN - 1 OF 4`, #445).
+    static func parseReplayBanner(_ text: String) -> (player: String, shotIndex: Int, total: Int)? {
+        let up = text.uppercased().replacingOccurrences(of: "\n", with: " ")
+        guard up.contains("REPLAYING") && up.contains("TURN") else { return nil }
+        guard let regex = try? NSRegularExpression(pattern: #"REPLAYING\s+(.+?)(?:'S)?\s+TURN[^\d]*(\d+)\s*OF\s*(\d+)"#),
+              let match = regex.firstMatch(in: up, range: NSRange(up.startIndex..., in: up)),
+              match.numberOfRanges == 4,
+              let r1 = Range(match.range(at: 1), in: up),
+              let r2 = Range(match.range(at: 2), in: up),
+              let r3 = Range(match.range(at: 3), in: up),
+              let idx = Int(up[r2]),
+              let total = Int(up[r3]) else {
+            return nil
+        }
+        let name = String(up[r1]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (name.isEmpty ? "Opponent" : name, idx, total)
+    }
+
+    /// Swing-meter timing contact label (`GREEN / YELLOW / RED CONTACT` = swing quality, NOT a ball hit, #445).
+    static func extractSwingContact(_ text: String) -> String? {
+        let up = text.uppercased()
+        if up.contains("GREEN CONTACT") { return "Green Contact" }
+        if up.contains("YELLOW CONTACT") { return "Yellow Contact" }
+        if up.contains("RED CONTACT") { return "Red Contact" }
+        return nil
+    }
+
     static func extractCallout(_ text: String) -> String {
         let up = text.uppercased()
         let pairs: [(String, String)] = [
             ("WICKET CLEARED", "WICKET CLEARED"),
             ("+1 SHOT", "+1 SHOT!"),
             ("+2 SHOT", "+2 SHOTS!"),
-            ("YELLOW CONTACT", "YELLOW CONTACT"),
-            ("BLUE CONTACT", "BLUE CONTACT"),
-            ("RED CONTACT", "RED CONTACT"),
             ("OUT OF BOUNDS", "OUT OF BOUNDS"),
             ("GAME OVER", "GAME OVER")
         ]

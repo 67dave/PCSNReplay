@@ -63,6 +63,16 @@ struct BNSNUploadSheet: View {
                 }
 
                 Section("1. Select Original Recording") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Recording tips for Core scan:", systemImage: "lightbulb.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(PCSNTheme.gold)
+                        Text("• Tap each hero after the attack so hero & equipment levels show\n• Show Clan Castle troops\n• Keep the video under 7 minutes (longer clips can't be scanned)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+
                     PhotosPicker(
                         selection: $selectedItem,
                         matching: .videos,

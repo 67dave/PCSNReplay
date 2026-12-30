@@ -208,6 +208,64 @@ struct NetworkSwitcherBar: View {
     }
 }
 
+/// Quick 2-mode sync toggle: Out & About (On-Device) vs At Laptop (Auto-Sync + Video).
+struct SyncWorkflowModeBar: View {
+    @Binding var mode: SyncWorkflowMode
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                ForEach(SyncWorkflowMode.allCases) { option in
+                    let isSelected = (mode == option)
+                    let accent = option == .atLaptop ? PCSNTheme.lime : PCSNTheme.ice
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            mode = option
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: option.iconName)
+                                .font(.caption.bold())
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(option.rawValue)
+                                    .font(.system(size: 11.5, weight: .black))
+                                Text(option.subtitle.uppercased())
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .tracking(0.6)
+                                    .opacity(0.85)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 8)
+                        .background(isSelected ? accent.opacity(0.22) : Color.clear)
+                        .foregroundStyle(isSelected ? accent : PCSNTheme.ice.opacity(0.7))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(isSelected ? accent.opacity(0.65) : Color.clear, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(PCSNTheme.navyDeep.opacity(0.75))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(PCSNTheme.ice.opacity(0.18), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+            Text(mode == .atLaptop
+                 ? "At Laptop: New replays auto-upload scan + video to PCSN Cloud right after scanning."
+                 : "Out & About: Replays stay on your phone until you tap Sync.")
+                .font(.system(size: 10))
+                .foregroundStyle(PCSNTheme.ice.opacity(0.75))
+        }
+    }
+}
+
 /// Broadcast-grade hero masthead for the home screen.
 struct PCSNHeroMasthead: View {
     let gameCount: Int

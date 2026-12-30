@@ -46,29 +46,60 @@ struct NewGameSheet: View {
 
                 Section {
                     ForEach($players) { $player in
-                        HStack(spacing: 10) {
-                            Menu {
-                                ForEach(BallColor.allCases) { color in
-                                    Button(color.displayName) {
-                                        player.ballColor = color
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                Menu {
+                                    ForEach(BallColor.allCases) { color in
+                                        Button(color.displayName) {
+                                            player.ballColor = color
+                                        }
                                     }
+                                } label: {
+                                    Circle()
+                                        .fill(player.ballColor.swiftUIColor)
+                                        .frame(width: 24, height: 24)
+                                        .overlay(Circle().stroke(Color.white.opacity(0.7), lineWidth: 1.5))
                                 }
-                            } label: {
-                                Circle()
-                                    .fill(player.ballColor.swiftUIColor)
-                                    .frame(width: 24, height: 24)
-                                    .overlay(Circle().stroke(Color.white.opacity(0.7), lineWidth: 1.5))
+
+                                TextField("Player Name", text: $player.playerName)
+
+                                if format == .teamsTwoVsTwo {
+                                    Menu(player.teamName ?? "Team") {
+                                        Button("Team 1") { player.teamName = "Team 1" }
+                                        Button("Team 2") { player.teamName = "Team 2" }
+                                    }
+                                    .font(.caption.bold())
+                                    .foregroundStyle(PCSNTheme.gold)
+                                }
                             }
 
-                            TextField("Player Name", text: $player.playerName)
+                            if editingGame != nil {
+                                HStack(spacing: 12) {
+                                    Toggle(isOn: Binding(
+                                        get: { player.isPoison },
+                                        set: { newVal in
+                                            player.isPoison = newVal
+                                            if newVal {
+                                                player.nextWicket = 16
+                                            } else if player.nextWicket > 14 {
+                                                player.nextWicket = 14
+                                            }
+                                        }
+                                    )) {
+                                        Text("Poison")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(player.isPoison ? PCSNTheme.danger : .secondary)
+                                    }
+                                    .toggleStyle(.switch)
+                                    .controlSize(.mini)
+                                    .fixedSize()
 
-                            if format == .teamsTwoVsTwo {
-                                Menu(player.teamName ?? "Team") {
-                                    Button("Team 1") { player.teamName = "Team 1" }
-                                    Button("Team 2") { player.teamName = "Team 2" }
+                                    if !player.isPoison {
+                                        Stepper("W\(player.nextWicket)", value: $player.nextWicket, in: 1...15)
+                                            .font(.caption.weight(.semibold))
+                                    }
                                 }
-                                .font(.caption.bold())
-                                .foregroundStyle(PCSNTheme.gold)
+                                .padding(.leading, 34)
                             }
                         }
                     }
@@ -152,11 +183,16 @@ struct NewGameSheet: View {
         }
 
         if var existing = editingGame {
+            let playersChanged = existing.players != cleanedPlayers
             existing.title = finalTitle
             existing.format = format
             existing.courseName = courseName
             existing.isRated = isRated
             existing.players = cleanedPlayers
+            if playersChanged {
+                existing.playersLockedByUser = true
+                existing.playersHandSetAt = Date()
+            }
             if existing.currentTurnColor == nil || !cleanedPlayers.contains(where: { $0.ballColor == existing.currentTurnColor }) {
                 existing.currentTurnColor = cleanedPlayers.sorted { $0.ballColor.orderIndex < $1.ballColor.orderIndex }.first?.ballColor
             }

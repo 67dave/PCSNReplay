@@ -292,6 +292,8 @@ struct GameDetailView: View {
             }
 
             if store.hasBNSNConnection {
+                SyncWorkflowModeBar(mode: $store.syncWorkflowMode)
+
                 Menu {
                     Button {
                         syncToCloud(includeRawVideos: false, forceAll: false)
@@ -503,24 +505,40 @@ private struct ReplayClipRow: View {
                 if canSyncToCloud {
                     if isSyncing {
                         ProgressView().scaleEffect(0.7).tint(PCSNTheme.lime)
-                    } else if clip.isSyncedToCloud {
-                        Label(clip.lastSyncedRawVideo == true ? "SYNCED + VID" : "SYNCED", systemImage: "checkmark.icloud.fill")
+                    } else if clip.isSyncedToCloud && clip.lastSyncedRawVideo == true {
+                        Label("VIDEO SYNCED", systemImage: "checkmark.icloud.fill")
                             .font(.system(size: 9, weight: .black))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .background(PCSNTheme.lime.opacity(0.15))
+                            .background(PCSNTheme.lime.opacity(0.18))
                             .foregroundStyle(PCSNTheme.lime)
+                            .overlay(Capsule().stroke(PCSNTheme.lime.opacity(0.45), lineWidth: 0.8))
                             .clipShape(Capsule())
+                    } else if clip.isSyncedToCloud {
+                        Button {
+                            onSyncClip(true)
+                        } label: {
+                            Label("DATA ONLY", systemImage: "icloud.and.arrow.up")
+                                .font(.system(size: 9, weight: .black))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(PCSNTheme.ice.opacity(0.16))
+                                .foregroundStyle(PCSNTheme.ice)
+                                .overlay(Capsule().stroke(PCSNTheme.ice.opacity(0.45), lineWidth: 0.8))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     } else {
                         Button {
                             onSyncClip(false)
                         } label: {
-                            Label("SYNC", systemImage: "icloud.and.arrow.up")
+                            Label("LOCAL ONLY", systemImage: "iphone")
                                 .font(.system(size: 9, weight: .black))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
                                 .background(PCSNTheme.gold.opacity(0.22))
                                 .foregroundStyle(PCSNTheme.gold)
+                                .overlay(Capsule().stroke(PCSNTheme.gold.opacity(0.55), lineWidth: 0.8))
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)

@@ -259,6 +259,7 @@ enum OnDeviceHUDAnalyzer {
 
         var prevColor: BallColor? = nil
         var prevWicket: Int? = nil
+        var lastWicketByColor: [BallColor: Int] = [:]
         var prevDist: Int? = nil
         var prevCallout: String = ""
         var lastCalloutT: Double = -10.0
@@ -327,7 +328,17 @@ enum OnDeviceHUDAnalyzer {
                 if callout == "YELLOW CONTACT" { hitBall = .yellow }
                 if callout == "BLUE CONTACT" { hitBall = .blue }
                 if callout == "RED CONTACT" { hitBall = .red }
-                if callout == "POISON!" { becamePoison = true }
+                if callout == "POISON!" {
+                    // A ball can only become poison after wicket 14 — never while the HUD shows wicket 1..13
+                    let knownWicket = wk ?? lastWicketByColor[color]
+                    let isOnEarlyWicket = (knownWicket ?? 14) < 14
+                    if !isOnEarlyWicket {
+                        becamePoison = true
+                    } else {
+                        // Stray "POISON" OCR (e.g. opponent's poison indicator in frame) — ignore
+                        evLabel = ""
+                    }
+                }
             } else if let w = wk, let pw = prevWicket, w != pw, color == prevColor {
                 evLabel = "Wicket \(pw) → \(w)"
                 if w > pw { clearedWk = pw }
@@ -372,7 +383,10 @@ enum OnDeviceHUDAnalyzer {
             }
 
             prevColor = color
-            if let wk { prevWicket = wk }
+            if let wk {
+                prevWicket = wk
+                lastWicketByColor[color] = wk
+            }
             if let ft { prevDist = ft }
         }
 
@@ -416,7 +430,11 @@ enum OnDeviceHUDAnalyzer {
                     curColor = boxColor
                 }
 
-                if up.contains("WICKET") || up.contains("POISON") {
+                let isPoisonStatusLine = (up == "POISON" || up == "POISON!" || up == "POISONED" || up.hasPrefix("POISON ") || up.hasSuffix(" POISON"))
+                    && !up.contains("POISON CROQUET")
+                    && !up.contains("POISON STAKE")
+
+                if up.contains("WICKET") || isPoisonStatusLine {
                     let (wk, _) = parseWicketAndDist(up)
                     // Never guess color by position (#376): skip if color wasn't reliably read
                     guard let color = curColor, !seenColors.contains(color) else {
@@ -435,6 +453,8 @@ enum OnDeviceHUDAnalyzer {
                         continue
                     }
 
+                    // A player showing Wicket 1..14 on the scoreboard is NOT poison
+                    let actuallyPoison = (wk == nil) && isPoisonStatusLine
                     let finalName = trimmedName.caseInsensitiveCompare("YOU") == .orderedSame ? "Dave" : trimmedName
                     seenColors.insert(color)
                     players.append(DetectedPlayerInfo(
@@ -442,11 +462,11 @@ enum OnDeviceHUDAnalyzer {
                         ballColor: color,
                         teamName: nil,
                         nextWicket: wk,
-                        isPoison: up.contains("POISON")
+                        isPoison: actuallyPoison
                     ))
                     curName = ""
                     curColor = nil
-                } else if !["OPPONENT", "WAITING", "START", "HOME", "SCORES", "PLAYERS"].contains(where: { up.contains($0) }),
+                } else if !["OPPONENT", "WAITING", "START", "HOME", "SCORES", "PLAYERS", "POISON CROQUET"].contains(where: { up.contains($0) }),
                           line.count >= 2 && line.count <= 24 {
                     curName = line
                     if let boxColor { curColor = boxColor }
@@ -651,12 +671,18 @@ enum OnDeviceHUDAnalyzer {
             ("YELLOW CONTACT", "YELLOW CONTACT"),
             ("BLUE CONTACT", "BLUE CONTACT"),
             ("RED CONTACT", "RED CONTACT"),
-            ("POISON", "POISON!"),
             ("OUT OF BOUNDS", "OUT OF BOUNDS"),
             ("GAME OVER", "GAME OVER")
         ]
         for (needle, label) in pairs where up.contains(needle) {
             return label
+        }
+        // Only match an explicit POISON! callout banner — never "POISON CROQUET", "POISON STAKE", or stray opponent labels
+        let lines = up.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        for line in lines {
+            if line == "POISON!" || line == "POISON" || line == "YOU ARE POISON!" || line == "BECAME POISON" {
+                return "POISON!"
+            }
         }
         return ""
     }

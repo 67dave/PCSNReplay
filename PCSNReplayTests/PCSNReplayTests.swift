@@ -212,4 +212,68 @@ final class PCSNReplayTests: XCTestCase {
         XCTAssertTrue(decoded.mapWindowStarts.isEmpty)
         XCTAssertTrue(decoded.mapWindowEnds.isEmpty)
     }
+
+    func testFalsePositivePoisonPrevention() {
+        XCTAssertEqual(OnDeviceHUDAnalyzer.extractCallout("POISON CROQUET"), "")
+        XCTAssertEqual(OnDeviceHUDAnalyzer.extractCallout("AIM FOR POISON STAKE"), "")
+        XCTAssertEqual(OnDeviceHUDAnalyzer.extractCallout("POISON!"), "POISON!")
+
+        let game = CroquetGame(
+            title: "Dave vs Mary",
+            players: [
+                PlayerBall(playerName: "Dave", ballColor: .blue, nextWicket: 7, isPoison: false),
+                PlayerBall(playerName: "Mary", ballColor: .red, nextWicket: 16, isPoison: true)
+            ]
+        )
+        let strayPoisonShot = ShotEntry(
+            shotNumber: 1,
+            ballColor: .blue,
+            playerName: "Dave",
+            struckTime: 5.0,
+            actionSummary: "POISON!",
+            hitPoisonStake: true,
+            isPoisonBall: true
+        )
+        let updated = PoisonCroquetRules.apply(shots: [strayPoisonShot], to: game)
+        XCTAssertFalse(updated.player(for: .blue)?.isPoison ?? true)
+        XCTAssertTrue(updated.player(for: .red)?.isPoison ?? false)
+    }
+
+    func testClashReplayStringPublicIDDecoding() {
+        let dict: [String: Any] = [
+            "id": "0f3a12bc99887766",
+            "title": "War Attack #1",
+            "player_name": "Dave",
+            "status": "New",
+            "broadcast_permission": true,
+            "analysis": "draft",
+            "bytes": 24_000_000
+        ]
+        let parsed = BNSNCloudService.parseClashReplayDict(dict)
+        XCTAssertEqual(parsed?.id, "0f3a12bc99887766")
+        XCTAssertEqual(parsed?.analysisState, "draft")
+    }
+
+    func testBuildFactsUsesHighestObservedWicket() {
+        let game = CroquetGame(
+            title: "Test",
+            players: [PlayerBall(playerName: "Dave", ballColor: .blue, nextWicket: 1)]
+        )
+        var clip = ReplayClip(
+            gameID: game.id,
+            label: "Clip 1",
+            originalFilename: "c1.mp4",
+            localVideoRelativePath: "videos/c1.mp4",
+            artifactsFolderRelativePath: "artifacts/c1"
+        )
+        clip.analysis = ReplayAnalysisResult(
+            summary: "Test",
+            shots: [
+                ShotEntry(shotNumber: 1, ballColor: .blue, playerName: "Dave", struckTime: 2.0, actionSummary: "Blue Turn (Wicket 8 • 5 ft • 1 SHOT)")
+            ]
+        )
+        let facts = BNSNCloudService.buildFacts(game: game, clip: clip, includeNextWickets: true)
+        let players = facts["players"] as? [[String: Any]]
+        XCTAssertEqual(players?.first?["next"] as? String, "8")
+    }
 }

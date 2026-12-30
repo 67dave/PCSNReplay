@@ -11,7 +11,8 @@ struct BNSNHubView: View {
     @EnvironmentObject var store: AppStore
     @State private var showingSettings = false
     @State private var showingUploadSheet = false
-    @State private var downloadingReplayID: Int?
+    @State private var showingWebFallback = false
+    @State private var downloadingReplayID: String?
     @State private var playingVideoURL: URL?
     @State private var playingTitle: String = ""
     @State private var shareVideoURL: URL?
@@ -199,6 +200,9 @@ struct BNSNHubView: View {
                 SettingsView()
             }
             .sheet(isPresented: $showingUploadSheet) {
+                BNSNUploadSheet()
+            }
+            .sheet(isPresented: $showingWebFallback) {
                 InAppSafariSheet(url: URL(string: "https://replays.bnsn.online")!)
                     .ignoresSafeArea()
             }
@@ -325,9 +329,10 @@ struct BNSNHubView: View {
                         .foregroundStyle(PCSNTheme.ice)
                 }
                 if let analysis = replay.analysisState {
-                    Text("SCAN: \(analysis.uppercased())")
+                    let isDraft = analysis.lowercased() == "draft"
+                    Text(isDraft ? "SCAN: DRAFT" : "SCAN: \(analysis.uppercased())")
                         .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(analysis.lowercased() == "draft" ? PCSNTheme.lime : PCSNTheme.ice)
+                        .foregroundStyle(isDraft ? PCSNTheme.lime : PCSNTheme.ice)
                 }
                 if replay.broadcastPermission != true {
                     Text("CHECK PERMISSION")

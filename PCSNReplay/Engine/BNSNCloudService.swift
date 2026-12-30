@@ -10,6 +10,8 @@ struct BNSNCloudService {
         case invalidURL(String)
         case httpError(Int, String)
         case invalidPayload(String)
+        case uploadPassExpired
+        case uploadServiceBusy(String)
 
         var errorDescription: String? {
             switch self {
@@ -22,6 +24,10 @@ struct BNSNCloudService {
                 return "bnsn.online error (\(code)): \(msg)"
             case .invalidPayload(let msg):
                 return "Unexpected response from bnsn.online: \(msg)"
+            case .uploadPassExpired:
+                return "Upload pass expired before transfer finished. Please retry."
+            case .uploadServiceBusy(let msg):
+                return msg.isEmpty ? "Upload server is temporarily busy (503). Please retry." : msg
             }
         }
     }
@@ -250,25 +256,201 @@ struct BNSNCloudService {
         return try await downloadFile(cloudFile, toCacheDir: cacheDir)
     }
 
-    private func parseClashReplay(_ dict: [String: Any]) -> BNSNClashReplay? {
-        guard let id = intVal(dict["id"]) else { return nil }
-        let title = stringVal(dict["title"]) ?? "Replay #\(id)"
+    /// Parses a BNSN (Clash of Clans) Replay Center item (`id` is a 16-char hex public_id string in v0.237+).
+    static func parseClashReplayDict(_ dict: [String: Any]) -> BNSNClashReplay? {
+        let idStr: String?
+        if let s = dict["id"] as? String, !s.isEmpty {
+            idStr = s
+        } else if let n = dict["id"] as? Int {
+            idStr = String(n)
+        } else if let n = dict["id"] as? NSNumber {
+            idStr = n.stringValue
+        } else {
+            idStr = nil
+        }
+        guard let id = idStr else { return nil }
+        let title = (dict["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Replay \(id.prefix(8))"
         let perm = dict["broadcast_permission"] as? Bool
+        let bytesVal = (dict["bytes"] as? Int) ?? (dict["bytes"] as? NSNumber)?.intValue
         return BNSNClashReplay(
             id: id,
             title: title,
-            playerName: stringVal(dict["player_name"]),
-            playerTag: stringVal(dict["player_tag"]),
-            clanName: stringVal(dict["clan_name"]),
-            clanTag: stringVal(dict["clan_tag"]),
-            notes: stringVal(dict["notes"]),
-            status: stringVal(dict["status"]) ?? "New",
+            playerName: (dict["player_name"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            playerTag: (dict["player_tag"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            clanName: (dict["clan_name"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            clanTag: (dict["clan_tag"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            notes: (dict["notes"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            status: (dict["status"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "New",
             broadcastPermission: perm,
-            submittedAt: stringVal(dict["submitted_at"]),
-            fileName: stringVal(dict["file_name"]),
-            bytes: intVal(dict["bytes"]),
-            analysisState: stringVal(dict["analysis"])
+            submittedAt: (dict["submitted_at"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            fileName: (dict["file_name"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            bytes: bytesVal,
+            analysisState: (dict["analysis"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         )
+    }
+
+    private func parseClashReplay(_ dict: [String: Any]) -> BNSNClashReplay? {
+        Self.parseClashReplayDict(dict)
+    }
+
+    // MARK: - Website v0.237 Direct 2-Step BNSN Replay Upload (`#388`)
+
+    /// Step 1: Announce a BNSN (Clash of Clans) replay on `bnsn.online` and receive a short-lived upload pass.
+    func announceClashReplay(_ meta: BNSNClashUploadMetadata) async throws -> BNSNReplayAnnounceResult {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        var body: [String: Any] = [
+            "file_name": meta.fileName,
+            "bytes": meta.bytes,
+            "player_name": meta.playerName,
+            "broadcast_permission": meta.broadcastPermission,
+            "local_id": meta.localID,
+            "analyze": meta.analyze
+        ]
+        if let t = meta.title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { body["title"] = t }
+        if let pt = meta.playerTag?.trimmingCharacters(in: .whitespacesAndNewlines), !pt.isEmpty { body["player_tag"] = pt }
+        if let ct = meta.clanTag?.trimmingCharacters(in: .whitespacesAndNewlines), !ct.isEmpty { body["clan_tag"] = ct }
+        if let cn = meta.clanName?.trimmingCharacters(in: .whitespacesAndNewlines), !cn.isEmpty { body["clan_name"] = cn }
+        if let n = meta.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { body["notes"] = n }
+        if let h = meta.sha256, !h.isEmpty { body["sha256"] = h }
+
+        let data = try await postJSON(urlString: "\(cleanBase)/bnadmin/api/replays", body: body)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CloudError.invalidPayload("Expected replay announce JSON")
+        }
+        let idStr = (root["id"] as? String) ?? (root["id"] as? NSNumber)?.stringValue ?? ""
+        guard !idStr.isEmpty else {
+            throw CloudError.invalidPayload("Missing replay id in announce response")
+        }
+        let state = (root["state"] as? String) ?? "send"
+        var uploadSpec: BNSNReplayUploadSpec? = nil
+        if let up = root["upload"] as? [String: Any],
+           let url = up["url"] as? String, !url.isEmpty {
+            let method = (up["method"] as? String) ?? "POST"
+            let headers = (up["headers"] as? [String: String]) ?? [:]
+            let expiresAt = up["expires_at"] as? String
+            let maxBytes = (up["max_bytes"] as? Int64) ?? (up["max_bytes"] as? NSNumber)?.int64Value
+            uploadSpec = BNSNReplayUploadSpec(
+                method: method,
+                url: url,
+                headers: headers,
+                expiresAt: expiresAt,
+                maxBytes: maxBytes
+            )
+        }
+        return BNSNReplayAnnounceResult(id: idStr, state: state, upload: uploadSpec)
+    }
+
+    /// Step 2: Streams the raw unmodified video file directly to `replays.bnsn.online` using ONLY the returned upload headers.
+    /// Security (#388): NEVER attaches the app Bearer key and NEVER logs or persists `X-Upload-Ticket`.
+    func uploadClashReplayRawFile(
+        fileURL: URL,
+        spec: BNSNReplayUploadSpec,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> BNSNReplayUploadResult {
+        guard let url = URL(string: spec.url) else {
+            throw CloudError.invalidURL(spec.url)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = spec.method
+        req.timeoutInterval = 600
+        for (k, v) in spec.headers {
+            // Never allow an Authorization header to leak to the raw upload host
+            if k.caseInsensitiveCompare("Authorization") == .orderedSame { continue }
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+
+        let delegate = RawFileUploadDelegate(onProgress: onProgress)
+        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        let (data, response) = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(Data, URLResponse), Error>) in
+            delegate.setContinuation(cont)
+            let task = session.uploadTask(with: req, fromFile: fileURL)
+            task.resume()
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw CloudError.invalidPayload("No HTTP response from upload host")
+        }
+        let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let code = (json["code"] as? String) ?? ""
+        let message = (json["message"] as? String) ?? parseErrorMessage(data)
+
+        if (200..<300).contains(http.statusCode) {
+            let idStr = (json["id"] as? String) ?? (json["id"] as? NSNumber)?.stringValue ?? ""
+            let scan = json["scan"] as? String
+            return BNSNReplayUploadResult(
+                id: idStr,
+                code: code.isEmpty ? "received" : code,
+                scan: scan,
+                alreadyReceived: http.statusCode == 200 || code == "already"
+            )
+        }
+        if http.statusCode == 401 && code == "bad_pass" {
+            throw CloudError.uploadPassExpired
+        }
+        if http.statusCode == 503 {
+            throw CloudError.uploadServiceBusy(message)
+        }
+        throw CloudError.httpError(http.statusCode, message)
+    }
+
+    /// Full 2-step direct upload with automatic retry on `503` (same pass) and `401 bad_pass` (fresh pass with same `local_id`).
+    func uploadClashReplayTwoStep(
+        fileURL: URL,
+        metadata: BNSNClashUploadMetadata,
+        onStatus: @escaping @Sendable (String) -> Void,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> BNSNReplayUploadResult {
+        onStatus("Step 1/2: Announcing replay to bnsn.online…")
+        var announced = try await announceClashReplay(metadata)
+        if announced.state == "received" {
+            onProgress(1.0)
+            return BNSNReplayUploadResult(id: announced.id, code: "already", scan: nil, alreadyReceived: true)
+        }
+        guard var spec = announced.upload else {
+            throw CloudError.invalidPayload("Server did not return upload instructions.")
+        }
+
+        onStatus("Step 2/2: Uploading raw video…")
+        do {
+            let res = try await uploadClashReplayRawFile(fileURL: fileURL, spec: spec, onProgress: onProgress)
+            return BNSNReplayUploadResult(
+                id: res.id.isEmpty ? announced.id : res.id,
+                code: res.code,
+                scan: res.scan,
+                alreadyReceived: res.alreadyReceived
+            )
+        } catch CloudError.uploadServiceBusy {
+            onStatus("Upload server busy — retrying with same pass…")
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let res = try await uploadClashReplayRawFile(fileURL: fileURL, spec: spec, onProgress: onProgress)
+            return BNSNReplayUploadResult(
+                id: res.id.isEmpty ? announced.id : res.id,
+                code: res.code,
+                scan: res.scan,
+                alreadyReceived: res.alreadyReceived
+            )
+        } catch CloudError.uploadPassExpired {
+            onStatus("Pass expired — requesting fresh pass…")
+            announced = try await announceClashReplay(metadata)
+            if announced.state == "received" {
+                onProgress(1.0)
+                return BNSNReplayUploadResult(id: announced.id, code: "already", scan: nil, alreadyReceived: true)
+            }
+            guard let refreshedSpec = announced.upload else {
+                throw CloudError.invalidPayload("Server did not return refreshed upload instructions.")
+            }
+            spec = refreshedSpec
+            onStatus("Step 2/2: Uploading raw video…")
+            let res = try await uploadClashReplayRawFile(fileURL: fileURL, spec: spec, onProgress: onProgress)
+            return BNSNReplayUploadResult(
+                id: res.id.isEmpty ? announced.id : res.id,
+                code: res.code,
+                scan: res.scan,
+                alreadyReceived: res.alreadyReceived
+            )
+        }
     }
 
     /// Fetches available board chat names (`GET /bnadmin/api/chats`, Website v0.219+).
@@ -362,7 +544,7 @@ struct BNSNCloudService {
             "local_id": clip.id.uuidString,
             "title": "\(game.title) — \(clip.label)",
             "recorded_at": iso.string(from: clip.importedAt),
-            "facts": Self.buildFacts(game: game, includeNextWickets: !isInGameReplay)
+            "facts": Self.buildFacts(game: game, clip: clip, includeNextWickets: !isInGameReplay)
         ]
         if let dur = clip.artifacts?.durationSeconds {
             payload["seconds"] = (dur * 10.0).rounded() / 10.0
@@ -431,7 +613,8 @@ struct BNSNCloudService {
     }
 
     /// Builds the `facts` dictionary matching `PCSN-APP-FORMAT.md`.
-    static func buildFacts(game: CroquetGame, includeNextWickets: Bool) -> [String: Any] {
+    /// When `clip` is provided, uses the highest wicket observed in that clip's events so `facts.players[].next` never stays stuck at "1" (#379).
+    static func buildFacts(game: CroquetGame, clip: ReplayClip? = nil, includeNextWickets: Bool) -> [String: Any] {
         var facts: [String: Any] = [:]
         let trimmedCourse = game.courseName.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerCourse = trimmedCourse.lowercased()
@@ -450,6 +633,20 @@ struct BNSNCloudService {
             }
         }()
         facts["format"] = fmt
+
+        var highestWicketByColor: [BallColor: Int] = [:]
+        if let shots = clip?.analysis?.shots {
+            for s in shots {
+                if let maxCleared = s.clearedWickets.max() {
+                    highestWicketByColor[s.ballColor] = max(highestWicketByColor[s.ballColor] ?? 0, maxCleared + 1)
+                }
+                let (hudWk, _) = OnDeviceHUDAnalyzer.parseWicketAndDist(s.actionSummary)
+                if let wk = hudWk {
+                    highestWicketByColor[s.ballColor] = max(highestWicketByColor[s.ballColor] ?? 0, wk)
+                }
+            }
+        }
+
         if !game.players.isEmpty {
             facts["balls"] = game.players.count
             let playersArr: [[String: Any]] = game.orderedPlayers.map { p in
@@ -461,14 +658,15 @@ struct BNSNCloudService {
                     d["team"] = team
                 }
                 if includeNextWickets {
+                    let effectiveWicket = max(p.nextWicket, highestWicketByColor[p.ballColor] ?? p.nextWicket)
                     if p.isEliminated {
                         d["next"] = "out"
                     } else if p.isPoison {
                         d["next"] = "poison"
-                    } else if p.nextWicket == 15 {
+                    } else if effectiveWicket == 15 {
                         d["next"] = "stake"
-                    } else if (1...14).contains(p.nextWicket) {
-                        d["next"] = "\(p.nextWicket)"
+                    } else if (1...14).contains(effectiveWicket) {
+                        d["next"] = "\(effectiveWicket)"
                     }
                 }
                 return d
@@ -476,6 +674,88 @@ struct BNSNCloudService {
             facts["players"] = playersArr
         }
         return facts
+    }
+
+    /// Reads the current `/save` JSON object & version on a PCSN game (`GET /bnadmin/api/pcsn/games/<id>/save`).
+    func fetchPCSNGameSave(serverGameID: Int) async throws -> (version: Int, content: [String: Any]) {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        let data = try await get(urlString: "\(cleanBase)/bnadmin/api/pcsn/games/\(serverGameID)/save")
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (0, [:])
+        }
+        let ver = intVal(root["version"]) ?? 0
+        let content = (root["content"] as? [String: Any]) ?? [:]
+        return (ver, content)
+    }
+
+    /// Read-merge-writes `/bnadmin/api/pcsn/games/<id>/save` preserving existing keys (`turn`, `players_by_hand`, etc.).
+    /// Per BNSN Studio `#379`: `players_by_hand` is only written when Dave manually set/swapped players,
+    /// and newest `set_at` UTC timestamp wins across Mac & iPhone (with 409 conflict re-compare retry).
+    func mergeAndSavePCSNGameJSON(
+        serverGameID: Int,
+        turnColor: BallColor?,
+        handPlayers: [PlayerBall]?,
+        handSetAt: Date?
+    ) async throws {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        guard turnColor != nil || (handPlayers != nil && handSetAt != nil) else { return }
+
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        func mergeContent(existing: [String: Any]) -> [String: Any] {
+            var merged = existing
+            if let turnColor {
+                merged["turn"] = turnColor.rawValue
+            }
+            if let handPlayers, !handPlayers.isEmpty, let localSetAt = handSetAt {
+                var shouldWriteHand = true
+                if let remoteHand = existing["players_by_hand"] as? [String: Any],
+                   let remoteSetStr = remoteHand["set_at"] as? String,
+                   let remoteDate = iso.date(from: remoteSetStr),
+                   remoteDate > localSetAt {
+                    shouldWriteHand = false
+                }
+                if shouldWriteHand {
+                    var namesMap: [String: String] = [:]
+                    for p in handPlayers {
+                        namesMap[p.ballColor.rawValue] = p.playerName
+                    }
+                    merged["players_by_hand"] = [
+                        "names": namesMap,
+                        "set_at": iso.string(from: localSetAt),
+                        "by": "PCSN Studio",
+                        "said_by": "Dave"
+                    ]
+                }
+            }
+            return merged
+        }
+
+        let current: (version: Int, content: [String: Any]) = (try? await fetchPCSNGameSave(serverGameID: serverGameID)) ?? (version: 0, content: [:])
+        let merged = mergeContent(existing: current.content)
+
+        let urlStr = "\(cleanBase)/bnadmin/api/pcsn/games/\(serverGameID)/save"
+        guard let url = URL(string: urlStr) else { throw CloudError.invalidURL(urlStr) }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "PUT"
+        req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 30
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": current.version, "content": merged])
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { return }
+        if http.statusCode == 409,
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let cur = root["current"] as? [String: Any],
+           let curVer = intVal(cur["version"]) {
+            let curContent = (cur["content"] as? [String: Any]) ?? [:]
+            let reMerged = mergeContent(existing: curContent)
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["base_version": curVer, "content": reMerged])
+            _ = try await URLSession.shared.data(for: req)
+        }
     }
 
     /// Saves the versioned `/save` JSON object on a PCSN game (`PUT /bnadmin/api/pcsn/games/<id>/save`).
@@ -581,7 +861,7 @@ struct BNSNCloudService {
 
         var root: [String: Any] = [
             "schema_version": 1,
-            "script_version": "iOS-1.1.1",
+            "script_version": "iOS-1.2.1",
             "video": clip.originalFilename,
             "duration": ((clip.artifacts?.durationSeconds ?? 0) * 10.0).rounded() / 10.0,
             "chimes": chimeCount,
@@ -843,5 +1123,67 @@ struct BNSNCloudService {
         if let n = v as? NSNumber { return n.intValue }
         if let s = v as? String { return Int(s) }
         return nil
+    }
+}
+
+/// Streams raw file upload progress for `URLSession.uploadTask(with:fromFile:)` without buffering the video in RAM.
+private final class RawFileUploadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+    private var receivedData = Data()
+    private var response: URLResponse?
+
+    init(onProgress: @escaping @Sendable (Double) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func setContinuation(_ cont: CheckedContinuation<(Data, URLResponse), Error>) {
+        lock.lock()
+        self.continuation = cont
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        let pct = min(1.0, max(0.0, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
+        onProgress(pct)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        lock.lock()
+        self.response = response
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        self.receivedData.append(data)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let cont = self.continuation
+        self.continuation = nil
+        let data = self.receivedData
+        let resp = self.response ?? task.response
+        lock.unlock()
+
+        guard let cont else { return }
+        if let error {
+            cont.resume(throwing: error)
+        } else if let resp {
+            cont.resume(returning: (data, resp))
+        } else {
+            cont.resume(throwing: BNSNCloudService.CloudError.invalidPayload("Upload ended without HTTP response"))
+        }
     }
 }

@@ -155,8 +155,13 @@ enum PoisonCroquetRules {
                 updated.players[idx].deadToColors.removeAll()
             }
             if shot.hitPoisonStake {
-                updated.players[idx].isPoison = true
-                updated.players[idx].nextWicket = 16
+                // Only mark a ball poison if it has reached wicket 14+ (or is starting from unknown W1 in a mid-game clip)
+                let currentWk = updated.players[idx].nextWicket
+                let cleared14 = shot.clearedWickets.contains(14)
+                if currentWk >= 14 || currentWk == 1 || cleared14 || updated.players[idx].isPoison {
+                    updated.players[idx].isPoison = true
+                    updated.players[idx].nextWicket = 16
+                }
             }
             for target in shot.hitBalls where !shot.hitDeadBall {
                 if !updated.players[idx].deadToColors.contains(target) {

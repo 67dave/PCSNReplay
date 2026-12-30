@@ -29,6 +29,7 @@
 		B10000200000000000000001 /* PCSNBroadcastsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000200000000000000001 /* PCSNBroadcastsView.swift */; };
 		B10000210000000000000001 /* OnDeviceHUDAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000210000000000000001 /* OnDeviceHUDAnalyzer.swift */; };
 		B10000220000000000000001 /* BNSNHubView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000220000000000000001 /* BNSNHubView.swift */; };
+		B10000230000000000000001 /* BNSNUploadSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000230000000000000001 /* BNSNUploadSheet.swift */; };
 		B20000010000000000000001 /* PCSNReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* PCSNReplayTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -68,6 +69,7 @@
 		F10000200000000000000001 /* PCSNBroadcastsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNBroadcastsView.swift; sourceTree = "<group>"; };
 		F10000210000000000000001 /* OnDeviceHUDAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceHUDAnalyzer.swift; sourceTree = "<group>"; };
 		F10000220000000000000001 /* BNSNHubView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BNSNHubView.swift; sourceTree = "<group>"; };
+		F10000230000000000000001 /* BNSNUploadSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BNSNUploadSheet.swift; sourceTree = "<group>"; };
 		F20000010000000000000001 /* PCSNReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCSNReplayTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -165,6 +167,7 @@
 				F10000160000000000000001 /* PCSNBrandingViews.swift */,
 				F10000200000000000000001 /* PCSNBroadcastsView.swift */,
 				F10000220000000000000001 /* BNSNHubView.swift */,
+				F10000230000000000000001 /* BNSNUploadSheet.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -280,6 +283,7 @@
 				B10000200000000000000001 /* PCSNBroadcastsView.swift in Sources */,
 				B10000210000000000000001 /* OnDeviceHUDAnalyzer.swift in Sources */,
 				B10000220000000000000001 /* BNSNHubView.swift in Sources */,
+				B10000230000000000000001 /* BNSNUploadSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -332,7 +336,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = WAT85SHYA9;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = PCSNReplay/Info.plist;
@@ -340,7 +344,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.pcsn.replay;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -354,7 +358,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = WAT85SHYA9;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = PCSNReplay/Info.plist;
@@ -362,7 +366,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.pcsn.replay;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

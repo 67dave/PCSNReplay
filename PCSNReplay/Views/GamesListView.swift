@@ -28,6 +28,10 @@ struct GamesListView: View {
                             readyCount: analyzedCount
                         )
 
+                        if store.hasBNSNConnection {
+                            SyncWorkflowModeBar(mode: $store.syncWorkflowMode)
+                        }
+
                         // Quick Action Strip (Instant Auto-Detect Game + Export All Recordings ZIP)
                         HStack(spacing: 10) {
                             Button {

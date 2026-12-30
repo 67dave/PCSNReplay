@@ -110,10 +110,10 @@ struct BNSNPCSNGame: Identifiable, Hashable {
     let files: [BNSNCloudFile]
 }
 
-// MARK: - BNSN (Clash of Clans) Replay Center Models (`GET /bnadmin/api/replays`)
+// MARK: - BNSN (Clash of Clans) Replay Center Models (`GET/POST /bnadmin/api/replays`)
 
 struct BNSNClashReplay: Identifiable, Hashable {
-    let id: Int
+    let id: String // 16-char hex public_id (Website v0.237+)
     let title: String
     let playerName: String?
     let playerTag: String?
@@ -132,4 +132,40 @@ struct BNSNClashReplay: Identifiable, Hashable {
         let mb = Double(bytes) / (1024.0 * 1024.0)
         return mb >= 1.0 ? String(format: "%.1f MB", mb) : "\(max(1, bytes / 1024)) KB"
     }
+}
+
+struct BNSNClashUploadMetadata {
+    let fileName: String
+    let bytes: Int64
+    let playerName: String
+    let broadcastPermission: Bool
+    let localID: String
+    let title: String?
+    let playerTag: String?
+    let clanTag: String?
+    let clanName: String?
+    let notes: String?
+    let analyze: Bool
+    let sha256: String?
+}
+
+struct BNSNReplayUploadSpec {
+    let method: String
+    let url: String
+    let headers: [String: String]
+    let expiresAt: String?
+    let maxBytes: Int64?
+}
+
+struct BNSNReplayAnnounceResult {
+    let id: String
+    let state: String // "send" or "received"
+    let upload: BNSNReplayUploadSpec?
+}
+
+struct BNSNReplayUploadResult {
+    let id: String
+    let code: String // "received" or "already"
+    let scan: String? // "auto" or "manual"
+    let alreadyReceived: Bool
 }

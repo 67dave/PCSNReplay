@@ -24,6 +24,30 @@ struct ImportedMovieFile: Transferable {
     }
 }
 
+/// 2-mode workflow toggle for Dave:
+/// - `outAndAbout`: Scan and preview locally on the phone; skip auto-uploading raw videos.
+/// - `atLaptop`: Automatically push new clips + raw videos to bnsn.online as soon as they finish scanning.
+enum SyncWorkflowMode: String, Codable, CaseIterable, Identifiable {
+    case outAndAbout = "Out & About"
+    case atLaptop = "At Laptop"
+
+    var id: String { rawValue }
+
+    var subtitle: String {
+        switch self {
+        case .outAndAbout: return "On-Device"
+        case .atLaptop: return "Auto-Sync"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .outAndAbout: return "iphone"
+        case .atLaptop: return "laptopcomputer.and.iphone"
+        }
+    }
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published var games: [CroquetGame] = []
@@ -76,6 +100,19 @@ final class AppStore: ObservableObject {
 
     var hasBNSNConnection: Bool {
         !bnsnAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var syncWorkflowMode: SyncWorkflowMode {
+        get { autoSyncToBNSN ? .atLaptop : .outAndAbout }
+        set {
+            switch newValue {
+            case .outAndAbout:
+                autoSyncToBNSN = false
+            case .atLaptop:
+                autoSyncToBNSN = true
+                autoSyncIncludeVideo = true
+            }
+        }
     }
 
     var bnsnCloudService: BNSNCloudService {
@@ -266,6 +303,7 @@ final class AppStore: ObservableObject {
         games[gIdx].players[0].ballColor = c1
         games[gIdx].players[1].ballColor = c0
         games[gIdx].playersLockedByUser = true
+        games[gIdx].playersHandSetAt = Date()
         games[gIdx].updatedAt = Date()
 
         // Refresh player names on every clip's shot log in this game
@@ -854,12 +892,13 @@ final class AppStore: ObservableObject {
             serverGameID = cloudGame.id
         }
 
-        if let turnColor = games[gIdx].currentTurnColor {
-            try? await bnsnCloudService.savePCSNGameJSON(
-                serverGameID: serverGameID,
-                content: ["turn": turnColor.rawValue]
-            )
-        }
+        let handPlayers = (games[gIdx].playersLockedByUser == true && games[gIdx].playersHandSetAt != nil) ? games[gIdx].orderedPlayers : nil
+        try? await bnsnCloudService.mergeAndSavePCSNGameJSON(
+            serverGameID: serverGameID,
+            turnColor: games[gIdx].currentTurnColor,
+            handPlayers: handPlayers,
+            handSetAt: games[gIdx].playersHandSetAt
+        )
 
         let orderedClips = Array(clips(for: games[gIdx].id).reversed())
         let clipOrder = (orderedClips.firstIndex(where: { $0.id == clipID }) ?? 0) + 1
@@ -941,12 +980,13 @@ final class AppStore: ObservableObject {
         games[gIdx].serverGameID = cloudGame.id
         save()
 
-        if let turnColor = games[gIdx].currentTurnColor {
-            try? await bnsnCloudService.savePCSNGameJSON(
-                serverGameID: cloudGame.id,
-                content: ["turn": turnColor.rawValue]
-            )
-        }
+        let handPlayers = (games[gIdx].playersLockedByUser == true && games[gIdx].playersHandSetAt != nil) ? games[gIdx].orderedPlayers : nil
+        try? await bnsnCloudService.mergeAndSavePCSNGameJSON(
+            serverGameID: cloudGame.id,
+            turnColor: games[gIdx].currentTurnColor,
+            handPlayers: handPlayers,
+            handSetAt: games[gIdx].playersHandSetAt
+        )
 
         let allClips = Array(clips(for: gameID).reversed())
         let toSync = allClips.filter { clip in

@@ -43,6 +43,12 @@ struct GameDetailView: View {
                                     Text(queueMsg)
                                         .font(.caption.bold())
                                         .foregroundStyle(PCSNTheme.lime)
+                                    Spacer()
+                                    if let pct = store.batchQueueProgress {
+                                        Text("\(Int((pct * 100).rounded()))%")
+                                            .font(.caption.bold().monospacedDigit())
+                                            .foregroundStyle(PCSNTheme.white)
+                                    }
                                 }
                                 if let pct = store.batchQueueProgress {
                                     ProgressView(value: pct)
@@ -429,6 +435,7 @@ struct GameDetailView: View {
                         ReplayClipRow(
                             clip: clip,
                             progressText: store.progressByClip[clip.id],
+                            uploadProgress: store.uploadProgressByClip[clip.id],
                             isSyncing: store.syncingClipIDs.contains(clip.id),
                             canSyncToCloud: store.hasBNSNConnection,
                             otherGames: otherGames,
@@ -499,6 +506,7 @@ struct GameDetailView: View {
 private struct ReplayClipRow: View {
     let clip: ReplayClip
     let progressText: String?
+    let uploadProgress: Double?
     let isSyncing: Bool
     let canSyncToCloud: Bool
     let otherGames: [CroquetGame]
@@ -588,11 +596,17 @@ private struct ReplayClipRow: View {
             }
 
             if let progressText {
-                HStack(spacing: 8) {
-                    ProgressView().tint(PCSNTheme.lime)
-                    Text(progressText)
-                        .font(.caption.bold())
-                        .foregroundStyle(PCSNTheme.lime)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        ProgressView().tint(PCSNTheme.lime)
+                        Text(progressText)
+                            .font(.caption.bold())
+                            .foregroundStyle(PCSNTheme.lime)
+                    }
+                    if let uploadProgress {
+                        ProgressView(value: uploadProgress)
+                            .tint(PCSNTheme.lime)
+                    }
                 }
             } else if let err = clip.errorMessage {
                 HStack(spacing: 8) {

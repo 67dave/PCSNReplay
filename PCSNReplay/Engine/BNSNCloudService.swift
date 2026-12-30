@@ -561,10 +561,12 @@ struct BNSNCloudService {
     }
 
     /// Uploads files (stills, sounds.csv, report.md, shots.json, turns.json, and/or raw video) to a `pcsn_replay=<id>`.
+    /// Streams from a temp file via `URLSession.uploadTask(with:fromFile:)` for low RAM and live byte-by-byte progress (#471).
     func uploadPCSNReplayFiles(
         serverReplayID: Int,
         note: String,
         files: [(name: String, data: Data, mimeType: String)],
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onRetryStatus: (@Sendable (String) -> Void)? = nil
     ) async throws {
         guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
@@ -573,33 +575,45 @@ struct BNSNCloudService {
         }
 
         let boundary = "PCSNReplayBoundary-\(UUID().uuidString)"
-        var body = Data()
-        func appendField(_ name: String, _ value: String) {
-            body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".data(using: .utf8)!)
-            body.append("\(value)\r\n".data(using: .utf8)!)
+        let tempBodyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcsn_upload_\(UUID().uuidString).multipart")
+        defer { try? FileManager.default.removeItem(at: tempBodyURL) }
+
+        FileManager.default.createFile(atPath: tempBodyURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: tempBodyURL)
+        func writeStr(_ s: String) throws {
+            if let d = s.data(using: .utf8) { try handle.write(contentsOf: d) }
+        }
+        func writeField(_ name: String, _ value: String) throws {
+            try writeStr("--\(boundary)\r\n")
+            try writeStr("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n")
+            try writeStr("\(value)\r\n")
         }
 
-        appendField("pcsn_replay", "\(serverReplayID)")
-        appendField("note", note)
-
+        try writeField("pcsn_replay", "\(serverReplayID)")
+        try writeField("note", note)
         for f in files {
-            body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"files\"; filename=\"\(f.name)\"\r\n".data(using: .utf8)!)
-            body.append("Content-Type: \(f.mimeType)\r\n\r\n".data(using: .utf8)!)
-            body.append(f.data)
-            body.append("\r\n".data(using: .utf8)!)
+            try writeStr("--\(boundary)\r\n")
+            try writeStr("Content-Disposition: form-data; name=\"files\"; filename=\"\(f.name)\"\r\n")
+            try writeStr("Content-Type: \(f.mimeType)\r\n\r\n")
+            try handle.write(contentsOf: f.data)
+            try writeStr("\r\n")
         }
-        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+        try writeStr("--\(boundary)--\r\n")
+        try handle.close()
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 300
-        req.httpBody = body
+        req.timeoutInterval = 600
 
-        let (data, http) = try await sendWithRetry(req, onRetryStatus: onRetryStatus)
+        let (data, http) = try await sendFileUploadWithRetry(
+            req,
+            fromFile: tempBodyURL,
+            onProgress: onProgress,
+            onRetryStatus: onRetryStatus
+        )
         if (200..<300).contains(http.statusCode) { return }
         let message = parseErrorMessage(data, statusCode: http.statusCode)
         if message.lowercased().contains("already has that file") { return }
@@ -1060,6 +1074,45 @@ struct BNSNCloudService {
         }
     }
 
+    /// Streams a file-backed upload with real byte-by-byte progress and automatic 429/503 backoff retry.
+    private func sendFileUploadWithRetry(
+        _ req: URLRequest,
+        fromFile fileURL: URL,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onRetryStatus: (@Sendable (String) -> Void)? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
+        let backoffSeconds: [Double] = [5, 15, 30, 60]
+        var attempt = 0
+        while true {
+            let delegate = RawFileUploadDelegate(onProgress: { _ in }, onBytesProgress: onProgress)
+            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            let (data, response): (Data, URLResponse)
+            do {
+                (data, response) = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(Data, URLResponse), Error>) in
+                    delegate.setContinuation(cont)
+                    let task = session.uploadTask(with: req, fromFile: fileURL)
+                    task.resume()
+                }
+                session.finishTasksAndInvalidate()
+            } catch {
+                session.invalidateAndCancel()
+                throw error
+            }
+            guard let http = response as? HTTPURLResponse else {
+                throw CloudError.invalidPayload("No HTTP response")
+            }
+            if (http.statusCode == 429 || http.statusCode == 503) && attempt < backoffSeconds.count {
+                let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+                let waitSec = max(1.0, min(90.0, retryAfter ?? backoffSeconds[attempt]))
+                onRetryStatus?("The server is busy, trying again in \(Int(waitSec))s…")
+                try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000))
+                attempt += 1
+                continue
+            }
+            return (data, http)
+        }
+    }
+
     private func get(urlString: String) async throws -> Data {
         guard let url = URL(string: urlString) else {
             throw CloudError.invalidURL(urlString)
@@ -1177,13 +1230,18 @@ struct BNSNCloudService {
 /// Streams raw file upload progress for `URLSession.uploadTask(with:fromFile:)` without buffering the video in RAM.
 private final class RawFileUploadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let onProgress: @Sendable (Double) -> Void
+    private let onBytesProgress: (@Sendable (Double, Int64, Int64) -> Void)?
     private let lock = NSLock()
     private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
     private var receivedData = Data()
     private var response: URLResponse?
 
-    init(onProgress: @escaping @Sendable (Double) -> Void) {
+    init(
+        onProgress: @escaping @Sendable (Double) -> Void,
+        onBytesProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) {
         self.onProgress = onProgress
+        self.onBytesProgress = onBytesProgress
     }
 
     func setContinuation(_ cont: CheckedContinuation<(Data, URLResponse), Error>) {
@@ -1202,6 +1260,7 @@ private final class RawFileUploadDelegate: NSObject, URLSessionDataDelegate, @un
         guard totalBytesExpectedToSend > 0 else { return }
         let pct = min(1.0, max(0.0, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
         onProgress(pct)
+        onBytesProgress?(pct, totalBytesSent, totalBytesExpectedToSend)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {

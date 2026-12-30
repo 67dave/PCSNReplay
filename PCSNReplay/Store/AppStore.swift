@@ -53,6 +53,7 @@ final class AppStore: ObservableObject {
     @Published var games: [CroquetGame] = []
     @Published var clips: [ReplayClip] = []
     @Published var progressByClip: [UUID: String] = [:]
+    @Published var uploadProgressByClip: [UUID: Double] = [:]
     @Published var batchQueueStatus: String? = nil
     @Published var batchQueueProgress: Double? = nil
     @Published var isLoaded: Bool = false
@@ -920,14 +921,24 @@ final class AppStore: ObservableObject {
 
     /// Syncs a single replay clip (scan data + raw replay video) to `bnsn.online` without re-uploading other clips.
     @discardableResult
-    func syncSingleClipToBNSN(clipID: UUID, includeRawVideo: Bool = true) async throws -> String {
+    func syncSingleClipToBNSN(
+        clipID: UUID,
+        includeRawVideo: Bool = true,
+        onUploadFraction: (@MainActor (Double) -> Void)? = nil
+    ) async throws -> String {
         guard let cIdx = clips.firstIndex(where: { $0.id == clipID }),
               let gIdx = games.firstIndex(where: { $0.id == clips[cIdx].gameID }) else {
             throw BNSNCloudService.CloudError.invalidPayload("Clip or game not found")
         }
 
         syncingClipIDs.insert(clipID)
-        defer { syncingClipIDs.remove(clipID) }
+        uploadProgressByClip[clipID] = 0.02
+        progressByClip[clipID] = "Preparing upload…"
+        defer {
+            syncingClipIDs.remove(clipID)
+            uploadProgressByClip[clipID] = nil
+            progressByClip[clipID] = nil
+        }
 
         // Ensure parent game exists on bnsn.online (idempotent via local_id)
         let serverGameID: Int
@@ -997,17 +1008,29 @@ final class AppStore: ObservableObject {
         }
 
         if !files.isEmpty {
-            progressByClip[clipID] = "Uploading replay to bnsn.online…"
+            progressByClip[clipID] = "Uploading replay (0%)…"
+            uploadProgressByClip[clipID] = 0.05
             try await bnsnCloudService.uploadPCSNReplayFiles(
                 serverReplayID: cloudReplay.id,
                 note: "iPhone PCSN Studio: \(clip.label)",
                 files: files,
+                onProgress: { pct, sent, total in
+                    Task { @MainActor [weak self] in
+                        self?.uploadProgressByClip[clipID] = pct
+                        let sentMB = Double(sent) / (1024.0 * 1024.0)
+                        let totalMB = Double(total) / (1024.0 * 1024.0)
+                        let pctInt = Int((pct * 100.0).rounded())
+                        self?.progressByClip[clipID] = String(format: "Uploading %d%% (%.1f / %.1f MB)…", pctInt, sentMB, totalMB)
+                        onUploadFraction?(pct)
+                    }
+                },
                 onRetryStatus: { status in
                     Task { @MainActor [weak self] in
                         self?.progressByClip[clipID] = status
                     }
                 }
             )
+            uploadProgressByClip[clipID] = 1.0
             progressByClip[clipID] = nil
         }
 
@@ -1058,14 +1081,21 @@ final class AppStore: ObservableObject {
         var failedLabels: [String] = []
         let total = toSync.count
         for (idx, clip) in toSync.enumerated() {
-            if total > 1 {
-                batchQueueStatus = "Syncing clip \(idx + 1) of \(total) — keep this open"
-                batchQueueProgress = Double(idx) / Double(total)
-            }
+            batchQueueStatus = total > 1
+                ? "Uploading clip \(idx + 1) of \(total) (\(clip.label)) — keep this open"
+                : "Uploading \(clip.label) — keep this open"
+            batchQueueProgress = Double(idx) / Double(max(1, total))
             do {
-                _ = try await syncSingleClipToBNSN(clipID: clip.id, includeRawVideo: includeRawVideos)
+                _ = try await syncSingleClipToBNSN(
+                    clipID: clip.id,
+                    includeRawVideo: includeRawVideos,
+                    onUploadFraction: { [weak self] frac in
+                        self?.batchQueueProgress = (Double(idx) + frac) / Double(max(1, total))
+                    }
+                )
             } catch {
                 progressByClip[clip.id] = nil
+                uploadProgressByClip[clip.id] = nil
                 failedLabels.append("\(clip.label): \(error.localizedDescription)")
             }
             if idx + 1 < total {

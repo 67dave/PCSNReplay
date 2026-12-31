@@ -506,6 +506,47 @@ struct BNSNCloudService {
         }
     }
 
+    /// Updates the `notes` field on an existing PCSN replay (`PATCH /bnadmin/api/pcsn/replays/<id>`, per Website #518).
+    /// Loads existing notes first so nothing else is clobbered, and places `"Look for: <note>"` cleanly at the top.
+    func patchReplayLookForNote(serverReplayID: Int, lookForNote: String, fallbackSummary: String?) async throws {
+        guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
+        var existingNotes = ""
+        if let getData = try? await get(urlString: "\(cleanBase)/bnadmin/api/pcsn/replays/\(serverReplayID)"),
+           let root = try? JSONSerialization.jsonObject(with: getData) as? [String: Any] {
+            let obj = (root["replay"] as? [String: Any]) ?? root
+            existingNotes = (obj["notes"] as? String) ?? ""
+        }
+        let combined = Self.composeReplayNotes(lookForNote: lookForNote, existingNotes: existingNotes.isEmpty ? (fallbackSummary ?? "") : existingNotes)
+
+        let urlStr = "\(cleanBase)/bnadmin/api/pcsn/replays/\(serverReplayID)"
+        guard let url = URL(string: urlStr) else { throw CloudError.invalidURL(urlStr) }
+        var req = URLRequest(url: url)
+        req.httpMethod = "PATCH"
+        req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 30
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["notes": combined])
+
+        let (data, http) = try await sendWithRetry(req)
+        guard (200..<300).contains(http.statusCode) else {
+            throw CloudError.httpError(http.statusCode, parseErrorMessage(data, statusCode: http.statusCode))
+        }
+    }
+
+    /// Formats replay notes with `"Look for: ..."` at the top while keeping any other notes intact (#518).
+    static func composeReplayNotes(lookForNote: String?, existingNotes: String?) -> String {
+        let trimmedLook = (lookForNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let otherLines = (existingNotes ?? "")
+            .components(separatedBy: .newlines)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("look for:") }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if trimmedLook.isEmpty { return otherLines }
+        let lookLine = "Look for: \(trimmedLook)"
+        return otherLines.isEmpty ? lookLine : "\(lookLine)\n\n\(otherLines)"
+    }
+
     /// Creates or idempotently fetches a PCSN game on `bnsn.online` using `local_id` UUID.
     func upsertPCSNGame(_ game: CroquetGame) async throws -> BNSNPCSNGame {
         guard !cleanKey.isEmpty else { throw CloudError.missingCredentials }
@@ -545,8 +586,9 @@ struct BNSNCloudService {
         if let dur = clip.artifacts?.durationSeconds {
             payload["seconds"] = (dur * 10.0).rounded() / 10.0
         }
-        if let summary = clip.analysis?.summary, !summary.isEmpty {
-            payload["notes"] = summary
+        let composedNotes = Self.composeReplayNotes(lookForNote: clip.lookForNote, existingNotes: clip.analysis?.summary)
+        if !composedNotes.isEmpty {
+            payload["notes"] = composedNotes
         }
         if let gid = explicitServerGameID {
             payload["game"] = gid
@@ -891,7 +933,7 @@ struct BNSNCloudService {
 
         var root: [String: Any] = [
             "schema_version": 1,
-            "script_version": "iOS-1.3.0",
+            "script_version": "iOS-1.3.1",
             "video": clip.originalFilename,
             "duration": ((clip.artifacts?.durationSeconds ?? 0) * 10.0).rounded() / 10.0,
             "chimes": chimeCount,

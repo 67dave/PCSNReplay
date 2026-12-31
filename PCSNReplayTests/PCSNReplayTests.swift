@@ -320,5 +320,18 @@ final class PCSNReplayTests: XCTestCase {
         XCTAssertTrue(OnDeviceHUDAnalyzer.namesRoughlyMatch("BOB", "DOD"))
         XCTAssertTrue(OnDeviceHUDAnalyzer.namesRoughlyMatch("MIKE VR", "Mike VR"))
         XCTAssertFalse(OnDeviceHUDAnalyzer.namesRoughlyMatch("BOB", "MIKE VR"))
+
+        // YOU / Y0U / YU / YO recognized as Dave, never as opponent (#521)
+        XCTAssertTrue(OnDeviceHUDAnalyzer.isSelfCardLabel("YOU"))
+        XCTAssertTrue(OnDeviceHUDAnalyzer.isSelfCardLabel("YU"))
+        XCTAssertTrue(OnDeviceHUDAnalyzer.isSelfCardLabel("Y0U"))
+        XCTAssertTrue(OnDeviceHUDAnalyzer.isSelfCardLabel("YO"))
+        XCTAssertEqual(OnDeviceHUDAnalyzer.cleanPlayerName("YU"), "")
+        XCTAssertEqual(OnDeviceHUDAnalyzer.cleanPlayerName("MAGNUS"), "Magnus")
+
+        // Look For note composition (#518)
+        let composed = BNSNCloudService.composeReplayNotes(lookForNote: "Double wicket at 0:19", existingNotes: "On-device scan summary")
+        XCTAssertTrue(composed.hasPrefix("Look for: Double wicket at 0:19"))
+        XCTAssertTrue(composed.contains("On-device scan summary"))
     }
 }

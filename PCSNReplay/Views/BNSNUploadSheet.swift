@@ -144,7 +144,7 @@ struct BNSNUploadSheet: View {
                         .textInputAutocapitalization(.characters)
                     TextField("Player Tag", text: $playerTag)
                         .textInputAutocapitalization(.characters)
-                    TextField("Notes for BNSN", text: $notes, axis: .vertical)
+                    TextField("What to look for / Notes", text: $notes, axis: .vertical)
                         .lineLimit(2...4)
                     Toggle("Queue Core Draft Scan Automatically", isOn: $analyzeWithCore)
                 }

@@ -829,6 +829,35 @@ final class AppStore: ObservableObject {
         save()
     }
 
+    /// Saves Dave's optional "What to look for" note on a clip locally (survives retries) and patches `bnsn.online` if already synced (#518).
+    func updateClipLookForNote(clipID: UUID, note: String) async {
+        guard let cIdx = clips.firstIndex(where: { $0.id == clipID }) else { return }
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        clips[cIdx].lookForNote = trimmed.isEmpty ? nil : trimmed
+        let serverID = clips[cIdx].serverReplayID
+        let fallbackSummary = clips[cIdx].analysis?.summary
+        if serverID == nil {
+            clips[cIdx].needsSync = true
+        }
+        save()
+
+        if let rid = serverID, hasBNSNConnection {
+            do {
+                try await bnsnCloudService.patchReplayLookForNote(
+                    serverReplayID: rid,
+                    lookForNote: trimmed,
+                    fallbackSummary: fallbackSummary
+                )
+            } catch {
+                // Keep marked for sync if patch failed so it retries cleanly
+                if let idx = clips.firstIndex(where: { $0.id == clipID }) {
+                    clips[idx].needsSync = true
+                    save()
+                }
+            }
+        }
+    }
+
     private func applyDetectedGameInfo(from result: ReplayAnalysisResult, to game: CroquetGame) -> CroquetGame {
         var updated = game
         let wasEmptyRoster = updated.players.isEmpty

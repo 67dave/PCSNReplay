@@ -15,6 +15,8 @@ struct ReplayDetailView: View {
     @State private var zoomTimestampText: String = ""
     @State private var isGeneratingZoom = false
     @State private var copiedBanner: String?
+    @State private var lookForDraft: String = ""
+    @State private var isSavingNote = false
 
     private var clip: ReplayClip? {
         store.clips.first { $0.id == clipID }
@@ -175,6 +177,9 @@ struct ReplayDetailView: View {
                 Text("Replay not found").foregroundStyle(PCSNTheme.ice)
             }
         }
+        .onAppear {
+            lookForDraft = clip?.lookForNote ?? ""
+        }
     }
 
     // MARK: - Tab 1: Full Details
@@ -200,6 +205,55 @@ struct ReplayDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .pcsnCard(borderColor: PCSNTheme.danger.opacity(0.4))
         }
+
+        // Optional "What to look for in this shot?" note (#518)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("WHAT TO LOOK FOR", systemImage: "eye.fill")
+                    .font(.caption.bold())
+                    .tracking(1.0)
+                    .foregroundStyle(PCSNTheme.gold)
+                Spacer()
+                if lookForDraft.trimmingCharacters(in: .whitespacesAndNewlines) != (clip.lookForNote ?? "") {
+                    Button {
+                        isSavingNote = true
+                        Task {
+                            await store.updateClipLookForNote(clipID: clip.id, note: lookForDraft)
+                            isSavingNote = false
+                            withAnimation { copiedBanner = clip.serverReplayID != nil ? "Saved & synced note" : "Saved note (will sync with clip)" }
+                            try? await Task.sleep(for: .seconds(2.5))
+                            withAnimation { copiedBanner = nil }
+                        }
+                    } label: {
+                        if isSavingNote {
+                            ProgressView().scaleEffect(0.7).tint(PCSNTheme.navy)
+                        } else {
+                            Text("Save Note")
+                                .font(.caption2.bold())
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(PCSNTheme.gold)
+                    .foregroundStyle(PCSNTheme.navy)
+                    .clipShape(Capsule())
+                    .disabled(isSavingNote)
+                }
+            }
+
+            TextField("Optional: What should we look for in this shot?", text: $lookForDraft, axis: .vertical)
+                .lineLimit(2...4)
+                .font(.caption)
+                .padding(9)
+                .background(PCSNTheme.navyDeep.opacity(0.75))
+                .foregroundStyle(PCSNTheme.white)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(PCSNTheme.gold.opacity(0.35), lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .pcsnCard(borderColor: PCSNTheme.gold.opacity(0.35))
 
         if clip.analysis == nil {
             VStack(alignment: .leading, spacing: 10) {

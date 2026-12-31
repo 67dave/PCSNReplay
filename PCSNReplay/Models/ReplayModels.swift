@@ -213,6 +213,7 @@ struct ReplayClip: Codable, Identifiable, Hashable {
     var lastSyncedAt: Date?
     var lastSyncedRawVideo: Bool?
     var needsSync: Bool?
+    var lookForNote: String?
     var importedAt: Date = Date()
     var state: ReplayProcessingState = .imported
     var errorMessage: String?

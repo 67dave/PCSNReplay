@@ -629,6 +629,12 @@ private struct ReplayClipRow: View {
                     .buttonStyle(.plain)
                 }
             } else if let summary = clip.analysis?.summary {
+                if let note = clip.lookForNote, !note.isEmpty {
+                    Label("Look for: \(note)", systemImage: "eye.fill")
+                        .font(.caption2.bold())
+                        .foregroundStyle(PCSNTheme.gold)
+                        .lineLimit(2)
+                }
                 Text(summary)
                     .font(.caption)
                     .foregroundStyle(PCSNTheme.ice)

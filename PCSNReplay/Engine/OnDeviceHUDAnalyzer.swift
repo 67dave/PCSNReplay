@@ -302,11 +302,13 @@ enum OnDeviceHUDAnalyzer {
 
         var prevColor: BallColor? = nil
         var prevWicket: Int? = nil
+        var prevShotsLeft: Int? = nil
         var lastWicketByColor: [BallColor: Int] = [:]
         var prevDist: Int? = nil
         var prevCallout: String = ""
         var lastCalloutT: Double = -10.0
         var lastSwingT: Double = -10.0
+        var lastHitT: Double = -10.0
         var prevRecapShot: String = ""
         var prevLawnLuma: [UInt8]? = nil
         var lastMotionT: Double = -10.0
@@ -326,7 +328,8 @@ enum OnDeviceHUDAnalyzer {
             let barGoal = parseBarGoal(barText)
             let hasHUDText = (shotsLeft != nil || wk != nil || ft != nil || barGoal != nil)
 
-            guard let barColor = detectTurnColor(cg, allowBlack: hasHUDText) else {
+            // Require real HUD text on the bottom bar so green/colored menu buttons before kickoff aren't read as a turn (#515)
+            guard hasHUDText, let barColor = detectTurnColor(cg, allowBlack: true) else {
                 prevLawnLuma = nil
                 continue
             }
@@ -419,10 +422,22 @@ enum OnDeviceHUDAnalyzer {
             var evLabel = ""
             var sure = true
             var clearedWk: Int? = nil
-            let hitBall: BallColor? = nil
+            var hitBall: BallColor? = nil
             var becamePoison = (barGoal == "hunt")
 
-            if let swing = swingContact, (t - lastSwingT) > 1.5 {
+            // Ball hit detection (#520): if shots left jumps up (e.g. 1 -> 2) while wicket stayed the same, the ball hit another ball!
+            let jumpedShotsSameWicket = (color == prevColor)
+                && (prevShotsLeft != nil && shotsLeft != nil && shotsLeft! > prevShotsLeft!)
+                && (wk == nil || prevWicket == nil || wk == prevWicket)
+                && (t - lastHitT) > 2.0
+
+            if jumpedShotsSameWicket {
+                evLabel = "Ball Hit (+2 Shots)"
+                lastHitT = t
+                // In 1v1 (2 balls), we know the exact ball that was hit
+                let others = game.orderedPlayers.map(\.ballColor).filter { $0 != color }
+                if others.count == 1 { hitBall = others[0] }
+            } else if let swing = swingContact, (t - lastSwingT) > 1.5 {
                 evLabel = "Swing (\(swing))"
                 lastSwingT = t
             } else if !callout.isEmpty && (callout != prevCallout || (t - lastCalloutT) > 3.0) {
@@ -497,6 +512,7 @@ enum OnDeviceHUDAnalyzer {
                 prevWicket = wk
                 lastWicketByColor[color] = wk
             }
+            if let sl = shotsLeft { prevShotsLeft = sl }
             if let ft { prevDist = ft }
         }
 
@@ -542,6 +558,13 @@ enum OnDeviceHUDAnalyzer {
         return false
     }
 
+    /// Recognizes Dave's own card label (`YOU`, `Y0U`, `YU`, `YO`, `DAVE`) on either side (#519, #520, #521).
+    static func isSelfCardLabel(_ raw: String) -> Bool {
+        let up = raw.uppercased().filter { $0.isLetter || $0.isNumber }
+        let selfTokens: Set<String> = ["YOU", "Y0U", "YU", "YO", "Y0", "DAVE", "DAVID"]
+        return selfTokens.contains(up)
+    }
+
     static func cleanPlayerName(_ raw: String) -> String {
         var s = raw
             .replacingOccurrences(of: "!", with: "I")
@@ -552,8 +575,8 @@ enum OnDeviceHUDAnalyzer {
         s = String(s.unicodeScalars.filter { allowed.contains($0) })
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let up = s.uppercased()
-        let banned: Set<String> = ["YOU", "OPPONENT", "WAITING", "PLAY", "TURN", "HOME", "MAP", "START", "ONLINE", "GAMES", "REPLAY", "POISON"]
-        if s.count < 2 || s.count > 22 || banned.contains(up) { return "" }
+        let banned: Set<String> = ["YOU", "Y0U", "YU", "YO", "Y0", "OPPONENT", "WAITING", "PLAY", "TURN", "HOME", "MAP", "START", "ONLINE", "GAMES", "REPLAY", "POISON", "SETTINGS", "SOUND", "MUSIC", "AUDIO"]
+        if s.count < 2 || s.count > 22 || banned.contains(up) || isSelfCardLabel(up) { return "" }
         if up == "MIKE VR" { return "Mike VR" }
         // Title-case all-caps names (keep short 2-3 char names tidy too)
         if s == up {
@@ -562,41 +585,50 @@ enum OnDeviceHUDAnalyzer {
         return s
     }
 
-    /// Reads the top-left (`me`) and top-right (`other`) corner cards from a portrait gameplay frame (`croquet_read.py` `badges()`).
+    /// Reads BOTH top-left and top-right corner cards from a portrait gameplay frame (#519, #520, #521).
+    /// When Dave joins someone else's game, the RIGHT card says `YOU` (or `YU`/`Y0U`/`YO`) and the LEFT card has the opponent's name — automatically swaps sides!
     static func detectTopCards(_ cg: CGImage) -> (opponentName: String?, meBalls: [BallColor], otherBalls: [BallColor]) {
         guard cg.height > cg.width else { return (nil, [], []) }
 
         // Normalized coordinates from 642 x 1389 reference phone layout:
-        // 2-ball: y=248/1389 (0.1785), nameY=209/1389 (0.1505), me x=[0.056, 0.151], other x=[0.849, 0.944]
-        // 1-ball: y=228/1389 (0.1641), nameY=187/1389 (0.1346), me x=[0.087], other x=[0.911]
-        let layouts: [(y: CGFloat, nameY: CGFloat, meXs: [CGFloat], otherXs: [CGFloat])] = [
+        // 2-ball: y=248/1389 (0.1785), nameY=209/1389 (0.1505), left x=[0.056, 0.151], right x=[0.849, 0.944]
+        // 1-ball: y=228/1389 (0.1641), nameY=187/1389 (0.1346), left x=[0.087], right x=[0.911]
+        let layouts: [(y: CGFloat, nameY: CGFloat, leftXs: [CGFloat], rightXs: [CGFloat])] = [
             (0.1785, 0.1505, [0.056, 0.151], [0.849, 0.944]),
             (0.1641, 0.1346, [0.087], [0.911])
         ]
 
         for layout in layouts {
-            var meFound: [BallColor] = []
-            var otherFound: [BallColor] = []
+            var leftFound: [BallColor] = []
+            var rightFound: [BallColor] = []
 
-            for x in layout.meXs {
+            for x in layout.leftXs {
                 if let c = detectBadgeRingColor(cg, normX: x, normY: layout.y) {
-                    if !meFound.contains(c) { meFound.append(c) }
+                    if !leftFound.contains(c) { leftFound.append(c) }
                 }
             }
-            for x in layout.otherXs {
+            for x in layout.rightXs {
                 if let c = detectBadgeRingColor(cg, normX: x, normY: layout.y) {
-                    if !otherFound.contains(c) && !meFound.contains(c) { otherFound.append(c) }
+                    if !rightFound.contains(c) && !leftFound.contains(c) { rightFound.append(c) }
                 }
             }
 
-            if meFound.count == layout.meXs.count && otherFound.count == layout.otherXs.count {
-                var oppName: String? = nil
-                if let nameCrop = cropNormalized(cg, x: 0.78, y: max(0.0, layout.nameY - 0.014), w: 0.21, h: 0.028) {
-                    let raw = recognizeText(nameCrop, fast: true)
-                    let cleaned = cleanPlayerName(raw)
-                    if !cleaned.isEmpty { oppName = cleaned }
+            if leftFound.count == layout.leftXs.count && rightFound.count == layout.rightXs.count {
+                let nameTop = max(0.0, layout.nameY - 0.015)
+                let leftRaw = cropNormalized(cg, x: 0.01, y: nameTop, w: 0.22, h: 0.030).map { recognizeText($0, fast: true) } ?? ""
+                let rightRaw = cropNormalized(cg, x: 0.77, y: nameTop, w: 0.22, h: 0.030).map { recognizeText($0, fast: true) } ?? ""
+
+                let rightIsMe = isSelfCardLabel(rightRaw)
+                let leftIsMe = isSelfCardLabel(leftRaw)
+
+                if rightIsMe && !leftIsMe {
+                    // Dave joined opponent's game: YOU is on the right, opponent is on the left!
+                    let opp = cleanPlayerName(leftRaw)
+                    return (opp.isEmpty ? nil : opp, rightFound, leftFound)
+                } else {
+                    let opp = cleanPlayerName(rightRaw)
+                    return (opp.isEmpty ? nil : opp, leftFound, rightFound)
                 }
-                return (oppName, meFound, otherFound)
             }
         }
         return (nil, [], [])
@@ -671,6 +703,16 @@ enum OnDeviceHUDAnalyzer {
         while t < duration {
             let cm = CMTime(seconds: t, preferredTimescale: 600)
             if let cg = try? await generator.image(at: cm).image {
+                // Require a real gameplay HUD bar before counting a frame as gameplay (prevents settings menu false splits, #519!)
+                let barText = cropNormalized(cg, x: 0.0, y: 0.84, w: 1.0, h: 0.07).map { recognizeText($0, fast: true) } ?? ""
+                let (wk, ft) = parseWicketAndDist(barText)
+                let sl = parseShotsLeft(barText)
+                let goal = parseBarGoal(barText)
+                guard sl != nil || wk != nil || ft != nil || goal != nil else {
+                    t += step
+                    continue
+                }
+
                 let cards = detectTopCards(cg)
                 var opp = cards.opponentName
                 if opp == nil {
@@ -743,13 +785,34 @@ enum OnDeviceHUDAnalyzer {
                 }
             }
             let topOpp = oppCounts.max(by: { $0.value < $1.value })?.key
-            segments.append(MultiGameSegment(
+            let seg = MultiGameSegment(
                 startTime: a,
                 endTime: b,
                 opponentName: topOpp,
                 meBalls: bestMe,
                 otherBalls: bestOther
-            ))
+            )
+            // Merge adjacent segments if they have the same opponent & ball count (e.g. before/after a settings menu, #519)
+            if let prev = segments.last {
+                let sameBallCount = prev.allBalls.count == seg.allBalls.count
+                let sameOpp: Bool = {
+                    if let oa = prev.opponentName, let ob = seg.opponentName {
+                        return namesRoughlyMatch(oa, ob)
+                    }
+                    return prev.opponentName == nil || seg.opponentName == nil
+                }()
+                if sameBallCount && sameOpp {
+                    segments[segments.count - 1] = MultiGameSegment(
+                        startTime: prev.startTime,
+                        endTime: seg.endTime,
+                        opponentName: prev.opponentName ?? seg.opponentName,
+                        meBalls: prev.meBalls.count >= seg.meBalls.count ? prev.meBalls : seg.meBalls,
+                        otherBalls: prev.otherBalls.count >= seg.otherBalls.count ? prev.otherBalls : seg.otherBalls
+                    )
+                    continue
+                }
+            }
+            segments.append(seg)
         }
 
         return segments.isEmpty

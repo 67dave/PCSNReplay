@@ -13,6 +13,7 @@ struct GameDetailView: View {
     @State private var exportError: String?
     @State private var showingEditGame = false
     @State private var statusToast: String?
+    @State private var previewingClip: ReplayClip?
 
     private var otherGames: [CroquetGame] {
         store.games.filter { $0.id != gameID }
@@ -124,6 +125,9 @@ struct GameDetailView: View {
             if !exportedZipURLs.isEmpty {
                 ActivityShareSheet(items: exportedZipURLs)
             }
+        }
+        .sheet(item: $previewingClip) { clip in
+            ClipVideoPreviewSheet(url: store.videoURL(for: clip), title: clip.label)
         }
     }
 
@@ -442,6 +446,9 @@ struct GameDetailView: View {
                             onSyncClip: {
                                 syncSingleClip(clip)
                             },
+                            onPlayClip: {
+                                previewingClip = clip
+                            },
                             onRetryProcess: {
                                 Task { await store.processClipOnDevice(clipID: clip.id) }
                             },
@@ -511,6 +518,7 @@ private struct ReplayClipRow: View {
     let canSyncToCloud: Bool
     let otherGames: [CroquetGame]
     let onSyncClip: () -> Void
+    let onPlayClip: () -> Void
     let onRetryProcess: () -> Void
     let onMoveToGame: (CroquetGame) -> Void
     let onMoveToNewGame: () -> Void
@@ -522,6 +530,14 @@ private struct ReplayClipRow: View {
                 Text(clip.label)
                     .font(.headline.bold())
                     .foregroundStyle(PCSNTheme.white)
+                Button {
+                    onPlayClip()
+                } label: {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(PCSNTheme.lime)
+                }
+                .buttonStyle(.plain)
                 if canSyncToCloud {
                     if isSyncing {
                         ProgressView().scaleEffect(0.7).tint(PCSNTheme.lime)

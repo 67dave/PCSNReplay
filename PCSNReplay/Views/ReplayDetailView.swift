@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 
 struct ReplayDetailView: View {
@@ -17,6 +18,9 @@ struct ReplayDetailView: View {
     @State private var copiedBanner: String?
     @State private var lookForDraft: String = ""
     @State private var isSavingNote = false
+    @State private var inlinePlayer: AVPlayer?
+    @State private var isPlayerExpanded = false
+    @State private var showingFullScreenPlayer = false
 
     private var clip: ReplayClip? {
         store.clips.first { $0.id == clipID }
@@ -180,6 +184,26 @@ struct ReplayDetailView: View {
         .onAppear {
             lookForDraft = clip?.lookForNote ?? ""
         }
+        .onDisappear {
+            inlinePlayer?.pause()
+        }
+        .sheet(isPresented: $showingFullScreenPlayer) {
+            if let clip {
+                ClipVideoPreviewSheet(url: store.videoURL(for: clip), title: clip.label)
+            }
+        }
+    }
+
+    private func seekAndPlay(clip: ReplayClip, at seconds: Double) {
+        let url = store.videoURL(for: clip)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        if inlinePlayer == nil {
+            inlinePlayer = AVPlayer(url: url)
+        }
+        withAnimation { isPlayerExpanded = true }
+        let cm = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        inlinePlayer?.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        inlinePlayer?.play()
     }
 
     // MARK: - Tab 1: Full Details
@@ -204,6 +228,59 @@ struct ReplayDetailView: View {
                 .foregroundStyle(PCSNTheme.danger)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .pcsnCard(borderColor: PCSNTheme.danger.opacity(0.4))
+        }
+
+        // Built-in Replay Video Player card (watch inline or full-screen; tap any shot timestamp below to jump right to it!)
+        let vidURL = store.videoURL(for: clip)
+        if FileManager.default.fileExists(atPath: vidURL.path) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Label("REPLAY VIDEO", systemImage: "play.rectangle.fill")
+                        .font(.caption.bold())
+                        .tracking(1.0)
+                        .foregroundStyle(PCSNTheme.lime)
+                    Spacer()
+                    Button {
+                        if isPlayerExpanded {
+                            inlinePlayer?.pause()
+                            withAnimation { isPlayerExpanded = false }
+                        } else {
+                            if inlinePlayer == nil { inlinePlayer = AVPlayer(url: vidURL) }
+                            withAnimation { isPlayerExpanded = true }
+                            inlinePlayer?.play()
+                        }
+                    } label: {
+                        Label(isPlayerExpanded ? "Hide" : "Watch", systemImage: isPlayerExpanded ? "chevron.up" : "play.fill")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(PCSNTheme.lime)
+                            .foregroundStyle(PCSNTheme.navy)
+                            .clipShape(Capsule())
+                    }
+                    Button {
+                        inlinePlayer?.pause()
+                        showingFullScreenPlayer = true
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption.bold())
+                            .padding(6)
+                            .background(PCSNTheme.panelElevated)
+                            .foregroundStyle(PCSNTheme.white)
+                            .clipShape(Circle())
+                    }
+                }
+
+                if isPlayerExpanded, let player = inlinePlayer {
+                    VideoPlayer(player: player)
+                        .frame(height: 360)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Text("Tip: Tap any shot timestamp below to jump straight to that moment.")
+                        .font(.caption2)
+                        .foregroundStyle(PCSNTheme.ice.opacity(0.8))
+                }
+            }
+            .pcsnCard(borderColor: PCSNTheme.lime.opacity(0.35))
         }
 
         // Optional "What to look for in this shot?" note (#518)
@@ -422,9 +499,22 @@ struct ReplayDetailView: View {
 
                 Spacer()
 
-                Text(shot.formattedStruck)
-                    .font(.caption.monospacedDigit().bold())
+                Button {
+                    seekAndPlay(clip: clip, at: shot.struckTime)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 8))
+                        Text(shot.formattedStruck)
+                            .font(.caption.monospacedDigit().bold())
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(PCSNTheme.lime.opacity(0.15))
                     .foregroundStyle(PCSNTheme.lime)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
 
                 if let left = shot.shotsLeftAfter {
                     Text("\(left) left")

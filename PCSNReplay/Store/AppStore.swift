@@ -1,7 +1,9 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// Transferable wrapper so PhotosPicker can stream any iPhone screen recording directly to disk without loading it into RAM.
@@ -41,6 +43,7 @@ struct StagedImportItem: Identifiable {
     var otherBalls: [BallColor]
     var targetGameID: UUID?
     var lookForNote: String = ""
+    var thumbnailImage: UIImage? = nil
     var isIncluded: Bool = true
 
     var allBalls: [BallColor] {
@@ -436,10 +439,16 @@ final class AppStore: ObservableObject {
 
                 let segments = await OnDeviceHUDAnalyzer.detectMultiGameSegments(videoURL: sourceURL)
                 let isSplit = segments.count > 1
+                let thumbGen = AVAssetImageGenerator(asset: AVURLAsset(url: sourceURL))
+                thumbGen.appliesPreferredTrackTransform = true
+                thumbGen.maximumSize = CGSize(width: 180, height: 360)
 
                 for (segIdx, seg) in segments.enumerated() {
                     let opp = seg.opponentName ?? ""
                     let matched = findMatchingLiveGame(opponentName: opp.isEmpty ? nil : opp, ballCount: seg.allBalls.count)
+                    let segDur = max(0, seg.endTime - seg.startTime)
+                    let thumbTime = seg.startTime + min(2.0, segDur * 0.5)
+                    let thumbImg: UIImage? = (try? await thumbGen.image(at: CMTime(seconds: thumbTime, preferredTimescale: 600)).image).map { UIImage(cgImage: $0) }
                     staged.append(StagedImportItem(
                         videoIndex: idx + 1,
                         sourceFileURL: sourceURL,
@@ -453,7 +462,8 @@ final class AppStore: ObservableObject {
                         detectedOpponent: opp,
                         meBalls: seg.meBalls.isEmpty ? [.blue] : seg.meBalls,
                         otherBalls: seg.otherBalls.isEmpty ? [.red] : seg.otherBalls,
-                        targetGameID: matched?.id
+                        targetGameID: matched?.id,
+                        thumbnailImage: thumbImg
                     ))
                 }
             } catch {

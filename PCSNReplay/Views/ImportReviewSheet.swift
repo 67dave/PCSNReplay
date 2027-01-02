@@ -11,6 +11,8 @@ struct ImportReviewSheet: View {
     let onConfirm: ([StagedImportItem]) -> Void
     let onCancel: () -> Void
 
+    @State private var previewingItem: StagedImportItem?
+
     private var activeGames: [CroquetGame] {
         store.games.filter { $0.isHistorical != true }
     }
@@ -53,11 +55,34 @@ struct ImportReviewSheet: View {
                 Section("Replays to File (\(includedCount) of \(items.count))") {
                     ForEach($items) { $item in
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 10) {
                                 Toggle("", isOn: $item.isIncluded)
                                     .labelsHidden()
                                     .toggleStyle(.switch)
                                     .controlSize(.mini)
+
+                                Button {
+                                    previewingItem = item
+                                } label: {
+                                    ZStack {
+                                        if let img = item.thumbnailImage {
+                                            Image(uiImage: img)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 44, height: 68)
+                                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(PCSNTheme.navyDeep)
+                                                .frame(width: 44, height: 68)
+                                        }
+                                        Image(systemName: "play.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.white)
+                                            .shadow(radius: 3)
+                                    }
+                                }
+                                .buttonStyle(.plain)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.displaySubtitle)
@@ -75,6 +100,9 @@ struct ImportReviewSheet: View {
                                                 .foregroundStyle(.secondary)
                                         }
                                     }
+                                    Text("Tap thumbnail to watch")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                 }
                                 Spacer()
                             }
@@ -130,6 +158,13 @@ struct ImportReviewSheet: View {
                     .bold()
                     .disabled(includedCount == 0)
                 }
+            }
+            .sheet(item: $previewingItem) { item in
+                ClipVideoPreviewSheet(
+                    url: item.sourceFileURL,
+                    title: item.displaySubtitle,
+                    startTime: item.startTime
+                )
             }
         }
     }

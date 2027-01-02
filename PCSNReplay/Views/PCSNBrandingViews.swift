@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -447,4 +448,52 @@ struct ActivityShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+/// Reusable in-app video player sheet for watching any local replay clip or multi-game split segment.
+struct ClipVideoPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let url: URL
+    let title: String
+    var startTime: Double = 0
+
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let player {
+                    VideoPlayer(player: player)
+                        .ignoresSafeArea(edges: .bottom)
+                } else {
+                    ProgressView().tint(PCSNTheme.lime)
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        player?.pause()
+                        dismiss()
+                    }
+                    .bold()
+                }
+            }
+            .onAppear {
+                let p = AVPlayer(url: url)
+                if startTime > 0.1 {
+                    let cm = CMTime(seconds: startTime, preferredTimescale: 600)
+                    p.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+                self.player = p
+                p.play()
+            }
+            .onDisappear {
+                player?.pause()
+                player = nil
+            }
+        }
+    }
 }

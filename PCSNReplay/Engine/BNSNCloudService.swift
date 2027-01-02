@@ -933,7 +933,7 @@ struct BNSNCloudService {
 
         var root: [String: Any] = [
             "schema_version": 1,
-            "script_version": "iOS-1.3.1",
+            "script_version": "iOS-1.3.2",
             "video": clip.originalFilename,
             "duration": ((clip.artifacts?.durationSeconds ?? 0) * 10.0).rounded() / 10.0,
             "chimes": chimeCount,

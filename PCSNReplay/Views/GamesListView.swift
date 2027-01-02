@@ -6,6 +6,9 @@ struct GamesListView: View {
     @State private var navPath = NavigationPath()
     @State private var quickVideoItems: [PhotosPickerItem] = []
     @State private var isCreatingFromVideo = false
+    @State private var stagedImportItems: [StagedImportItem] = []
+    @State private var stagedSkippedDuplicates: [String] = []
+    @State private var showingImportReview = false
     @State private var showingNewGame = false
     @State private var showingSettings = false
     @State private var exportedZipURLs: [URL] = []
@@ -40,7 +43,7 @@ struct GamesListView: View {
                         HStack(spacing: 10) {
                             PhotosPicker(
                                 selection: $quickVideoItems,
-                                maxSelectionCount: 5,
+                                maxSelectionCount: 20,
                                 matching: .videos,
                                 photoLibrary: .shared()
                             ) {
@@ -50,7 +53,7 @@ struct GamesListView: View {
                                     } else {
                                         Image(systemName: "video.badge.plus")
                                     }
-                                    Text(isCreatingFromVideo ? "Scanning…" : "New from Video")
+                                    Text(isCreatingFromVideo ? "Scanning…" : "Import Replays")
                                         .font(.subheadline.bold())
                                 }
                                 .frame(maxWidth: .infinity)
@@ -252,19 +255,43 @@ struct GamesListView: View {
                 importBanner = nil
                 exportError = nil
                 Task {
-                    let result = await store.importVideosAutoRouting(from: items)
+                    let result = await store.stageVideosForReview(from: items)
                     isCreatingFromVideo = false
-                    if !result.skippedDuplicateLabels.isEmpty && result.addedCount == 0 {
-                        exportError = "Skipped duplicate recording — already imported as \(result.skippedDuplicateLabels.joined(separator: ", "))."
-                    } else if result.touchedGameIDs.count == 1, let onlyID = result.touchedGameIDs.first {
-                        navPath.append(onlyID)
-                    } else if result.touchedGameIDs.count > 1 {
-                        let names = result.touchedGameIDs.compactMap { store.game(for: $0)?.title }.joined(separator: ", ")
-                        importBanner = result.splitRecordingCount > 0
-                            ? "Split multi-game recording into \(result.touchedGameIDs.count) games: \(names)"
-                            : "Filed replays into \(result.touchedGameIDs.count) games: \(names)"
+                    if result.staged.isEmpty {
+                        if !result.skippedDuplicates.isEmpty {
+                            exportError = "Skipped \(result.skippedDuplicates.count) duplicate recording(s): \(result.skippedDuplicates.joined(separator: ", "))."
+                        }
+                    } else {
+                        stagedImportItems = result.staged
+                        stagedSkippedDuplicates = result.skippedDuplicates
+                        showingImportReview = true
                     }
                 }
+            }
+            .sheet(isPresented: $showingImportReview) {
+                ImportReviewSheet(
+                    items: $stagedImportItems,
+                    skippedDuplicates: stagedSkippedDuplicates,
+                    onConfirm: { chosen in
+                        let allStaged = stagedImportItems
+                        stagedImportItems = []
+                        isCreatingFromVideo = true
+                        Task {
+                            let res = await store.commitStagedImports(chosen, allStaged: allStaged)
+                            isCreatingFromVideo = false
+                            if res.touchedGameIDs.count == 1, let onlyID = res.touchedGameIDs.first {
+                                navPath.append(onlyID)
+                            } else if res.touchedGameIDs.count > 1 {
+                                let names = res.touchedGameIDs.compactMap { store.game(for: $0)?.title }.joined(separator: ", ")
+                                importBanner = "Filed \(res.addedCount) clips into \(res.touchedGameIDs.count) games: \(names)"
+                            }
+                        }
+                    },
+                    onCancel: {
+                        store.cleanupStagedImports(stagedImportItems)
+                        stagedImportItems = []
+                    }
+                )
             }
             .navigationDestination(for: UUID.self) { gameID in
                 GameDetailView(gameID: gameID)

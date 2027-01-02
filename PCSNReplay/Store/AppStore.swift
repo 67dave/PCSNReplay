@@ -24,6 +24,38 @@ struct ImportedMovieFile: Transferable {
     }
 }
 
+/// One staged video or split game segment awaiting Dave's 1-tap confirmation in `ImportReviewSheet`.
+struct StagedImportItem: Identifiable {
+    let id = UUID()
+    let videoIndex: Int
+    let sourceFileURL: URL
+    let sourceHash: String?
+    let photoAssetIdentifier: String?
+    let isSplitPart: Bool
+    let splitIndex: Int
+    let splitTotal: Int
+    let startTime: Double
+    let endTime: Double
+    var detectedOpponent: String
+    var meBalls: [BallColor]
+    var otherBalls: [BallColor]
+    var targetGameID: UUID?
+    var lookForNote: String = ""
+    var isIncluded: Bool = true
+
+    var allBalls: [BallColor] {
+        (meBalls + otherBalls).sorted { $0.orderIndex < $1.orderIndex }
+    }
+
+    var displaySubtitle: String {
+        let dur = max(0, endTime - startTime)
+        if isSplitPart {
+            return "Video \(videoIndex) · Game \(splitIndex) of \(splitTotal) (\(ShotEntry.formatTime(startTime))–\(ShotEntry.formatTime(endTime)))"
+        }
+        return "Video \(videoIndex) · \(String(format: "%.0fs", dur))"
+    }
+}
+
 /// 2-mode workflow toggle for Dave:
 /// - `outAndAbout`: Scan and preview locally on the phone; skip auto-uploading raw videos.
 /// - `atLaptop`: Automatically push new clips + raw videos to bnsn.online as soon as they finish scanning.
@@ -366,6 +398,220 @@ final class AppStore: ObservableObject {
         var skippedDuplicateLabels: [String] = []
         var touchedGameIDs: [UUID] = []
         var splitRecordingCount: Int = 0
+    }
+
+    /// Stage 1 of the Review & File flow: scans selected videos for opponent names, ball colors, and multi-game splits
+    /// WITHOUT creating any games yet, so Dave can review & confirm in `ImportReviewSheet`!
+    func stageVideosForReview(from items: [PhotosPickerItem]) async -> (staged: [StagedImportItem], skippedDuplicates: [String]) {
+        var staged: [StagedImportItem] = []
+        var skipped: [String] = []
+        guard !items.isEmpty else { return ([], []) }
+
+        let total = items.count
+        for (idx, item) in items.enumerated() {
+            batchQueueStatus = "Inspecting video \(idx + 1) of \(total) for players & splits…"
+            batchQueueProgress = Double(idx) / Double(max(1, total))
+
+            do {
+                if let assetID = item.itemIdentifier,
+                   let existing = clips.first(where: { $0.photoAssetIdentifier == assetID }) {
+                    let gTitle = game(for: existing.gameID)?.title ?? "another game"
+                    skipped.append("\(existing.label) (\(gTitle))")
+                    continue
+                }
+
+                guard let movie = try await item.loadTransferable(type: ImportedMovieFile.self) else { continue }
+                let sourceURL = movie.url
+                let hash = await Task.detached(priority: .userInitiated) {
+                    Self.sha256Hex(of: sourceURL)
+                }.value
+
+                if let hash,
+                   let existing = clips.first(where: { $0.contentHash == hash }) {
+                    try? FileManager.default.removeItem(at: sourceURL)
+                    let gTitle = game(for: existing.gameID)?.title ?? "another game"
+                    skipped.append("\(existing.label) (\(gTitle))")
+                    continue
+                }
+
+                let segments = await OnDeviceHUDAnalyzer.detectMultiGameSegments(videoURL: sourceURL)
+                let isSplit = segments.count > 1
+
+                for (segIdx, seg) in segments.enumerated() {
+                    let opp = seg.opponentName ?? ""
+                    let matched = findMatchingLiveGame(opponentName: opp.isEmpty ? nil : opp, ballCount: seg.allBalls.count)
+                    staged.append(StagedImportItem(
+                        videoIndex: idx + 1,
+                        sourceFileURL: sourceURL,
+                        sourceHash: hash,
+                        photoAssetIdentifier: segIdx == 0 ? item.itemIdentifier : nil,
+                        isSplitPart: isSplit,
+                        splitIndex: segIdx + 1,
+                        splitTotal: segments.count,
+                        startTime: seg.startTime,
+                        endTime: seg.endTime,
+                        detectedOpponent: opp,
+                        meBalls: seg.meBalls.isEmpty ? [.blue] : seg.meBalls,
+                        otherBalls: seg.otherBalls.isEmpty ? [.red] : seg.otherBalls,
+                        targetGameID: matched?.id
+                    ))
+                }
+            } catch {
+                print("Stage error: \(error.localizedDescription)")
+            }
+        }
+
+        batchQueueStatus = nil
+        batchQueueProgress = nil
+        return (staged, skipped)
+    }
+
+    /// Cleans up temp files if Dave cancels `ImportReviewSheet`.
+    func cleanupStagedImports(_ items: [StagedImportItem]) {
+        let uniqueURLs = Set(items.map(\.sourceFileURL))
+        for url in uniqueURLs {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Stage 2 of the Review & File flow: commits Dave's confirmed items, grouping any new-game items that share the same
+    /// opponent name into ONE new game, losslessly trimming multi-game splits, and running processing + auto-sync!
+    @discardableResult
+    func commitStagedImports(_ chosen: [StagedImportItem], allStaged: [StagedImportItem]) async -> ImportSummary {
+        var summary = ImportSummary()
+        let videosDir = rootDirectory.appendingPathComponent("videos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: videosDir, withIntermediateDirectories: true)
+
+        // Track newly created games during this batch by lowercased opponent name so 4 Bob clips create ONE "Jan 2 · vs Bob" game!
+        var createdGameByOppKey: [String: UUID] = [:]
+        var stagedClipIDs: [UUID] = []
+        let baseDate = Date()
+
+        let total = chosen.count
+        for (idx, item) in chosen.enumerated() {
+            batchQueueStatus = total > 1 ? "Filing replay \(idx + 1) of \(total)…" : "Filing replay…"
+            batchQueueProgress = Double(idx) / Double(max(1, total))
+
+            do {
+                let targetGameID: UUID = {
+                    if let explicit = item.targetGameID, game(for: explicit) != nil {
+                        return explicit
+                    }
+                    let oppClean = item.detectedOpponent.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = oppClean.lowercased()
+                    if !key.isEmpty, let existingNewID = createdGameByOppKey[key] {
+                        return existingNewID
+                    }
+                    let seg = OnDeviceHUDAnalyzer.MultiGameSegment(
+                        startTime: item.startTime,
+                        endTime: item.endTime,
+                        opponentName: oppClean.isEmpty ? nil : oppClean,
+                        meBalls: item.meBalls,
+                        otherBalls: item.otherBalls
+                    )
+                    let created = createGame(from: seg, date: baseDate.addingTimeInterval(item.startTime))
+                    if !key.isEmpty { createdGameByOppKey[key] = created.id }
+                    return created.id
+                }()
+
+                let clipID = UUID()
+                let ext = item.sourceFileURL.pathExtension.isEmpty ? "mp4" : item.sourceFileURL.pathExtension
+                let relVideo = "videos/\(clipID.uuidString).\(ext)"
+                let destURL = rootDirectory.appendingPathComponent(relVideo)
+
+                let finalHash: String?
+                if item.isSplitPart {
+                    summary.splitRecordingCount += 1
+                    _ = try await processor.trimVideoLosslessly(
+                        sourceURL: item.sourceFileURL,
+                        startTime: item.startTime,
+                        endTime: item.endTime,
+                        outputURL: destURL
+                    )
+                    finalHash = await Task.detached(priority: .userInitiated) {
+                        Self.sha256Hex(of: destURL)
+                    }.value
+                } else {
+                    if FileManager.default.fileExists(atPath: destURL.path) {
+                        try FileManager.default.removeItem(at: destURL)
+                    }
+                    try FileManager.default.copyItem(at: item.sourceFileURL, to: destURL)
+                    finalHash = item.sourceHash
+                }
+
+                let existingCount = clips(for: targetGameID).count
+                let oppTag = item.detectedOpponent.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let clipLabel = item.isSplitPart
+                    ? "(game \(item.splitIndex) against \(oppTag.isEmpty ? "OPPONENT" : oppTag))"
+                    : "Clip \(existingCount + 1)"
+                let lookFor = item.lookForNote.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let clip = ReplayClip(
+                    id: clipID,
+                    gameID: targetGameID,
+                    label: clipLabel,
+                    originalFilename: item.isSplitPart ? "Game\(item.splitIndex)_\(oppTag).\(ext)" : "Recording_\(existingCount + 1).\(ext)",
+                    localVideoRelativePath: relVideo,
+                    artifactsFolderRelativePath: "artifacts/\(clipID.uuidString)",
+                    contentHash: finalHash,
+                    photoAssetIdentifier: item.photoAssetIdentifier,
+                    lookForNote: lookFor.isEmpty ? nil : lookFor,
+                    importedAt: baseDate.addingTimeInterval(item.startTime),
+                    state: .imported
+                )
+
+                clips.insert(clip, at: 0)
+                progressByClip[clipID] = "Waiting in queue…"
+                if let gIdx = games.firstIndex(where: { $0.id == targetGameID }) {
+                    games[gIdx].replayIDs.append(clipID)
+                    games[gIdx].updatedAt = Date()
+                }
+                if !summary.touchedGameIDs.contains(targetGameID) {
+                    summary.touchedGameIDs.append(targetGameID)
+                }
+                stagedClipIDs.append(clipID)
+                summary.addedCount += 1
+                save()
+            } catch {
+                print("Commit staged import error: \(error.localizedDescription)")
+            }
+        }
+
+        // Remove temp copies now that every clip is saved in videos/
+        cleanupStagedImports(allStaged)
+
+        // Process & auto-sync all filed clips sequentially with live progress banner
+        let count = stagedClipIDs.count
+        for (idx, clipID) in stagedClipIDs.enumerated() {
+            if count > 1 {
+                batchQueueStatus = "Processing clip \(idx + 1) of \(count) — keep this open"
+                batchQueueProgress = Double(idx) / Double(count)
+            } else {
+                batchQueueStatus = nil
+                batchQueueProgress = nil
+            }
+            await processClipOnDevice(clipID: clipID)
+            if count > 1 && idx + 1 < count && autoSyncToBNSN && hasBNSNConnection {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
+
+        if count > 1 {
+            batchQueueProgress = 1.0
+            batchQueueStatus = "All \(count) clips are in."
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if self.batchQueueStatus == "All \(count) clips are in." {
+                    self.batchQueueStatus = nil
+                    self.batchQueueProgress = nil
+                }
+            }
+        } else {
+            batchQueueStatus = nil
+            batchQueueProgress = nil
+        }
+
+        return summary
     }
 
     /// Finds an ongoing, non-historical game matching the detected opponent name and ball count (so future replays auto-file into it).

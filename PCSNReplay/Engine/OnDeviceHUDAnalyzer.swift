@@ -585,53 +585,79 @@ enum OnDeviceHUDAnalyzer {
         return s
     }
 
-    /// Reads BOTH top-left and top-right corner cards from a portrait gameplay frame (#519, #520, #521).
-    /// When Dave joins someone else's game, the RIGHT card says `YOU` (or `YU`/`Y0U`/`YO`) and the LEFT card has the opponent's name — automatically swaps sides!
+    /// Reads BOTH top-left and top-right corner cards using full-width `.accurate` Apple Vision OCR (#519, #520, #521).
+    /// Does NOT require badge ring pixel matching to read player names — reads the generous top band (`y: 10%..22%`)
+    /// and separates left card (`midX < 0.38`) vs right card (`midX > 0.62`), automatically swapping sides if `YOU`/`YU` is on the right!
     static func detectTopCards(_ cg: CGImage) -> (opponentName: String?, meBalls: [BallColor], otherBalls: [BallColor]) {
         guard cg.height > cg.width else { return (nil, [], []) }
 
-        // Normalized coordinates from 642 x 1389 reference phone layout:
-        // 2-ball: y=248/1389 (0.1785), nameY=209/1389 (0.1505), left x=[0.056, 0.151], right x=[0.849, 0.944]
-        // 1-ball: y=228/1389 (0.1641), nameY=187/1389 (0.1346), left x=[0.087], right x=[0.911]
-        let layouts: [(y: CGFloat, nameY: CGFloat, leftXs: [CGFloat], rightXs: [CGFloat])] = [
-            (0.1785, 0.1505, [0.056, 0.151], [0.849, 0.944]),
-            (0.1641, 0.1346, [0.087], [0.911])
-        ]
-
-        for layout in layouts {
-            var leftFound: [BallColor] = []
-            var rightFound: [BallColor] = []
-
-            for x in layout.leftXs {
-                if let c = detectBadgeRingColor(cg, normX: x, normY: layout.y) {
-                    if !leftFound.contains(c) { leftFound.append(c) }
-                }
-            }
-            for x in layout.rightXs {
-                if let c = detectBadgeRingColor(cg, normX: x, normY: layout.y) {
-                    if !rightFound.contains(c) && !leftFound.contains(c) { rightFound.append(c) }
-                }
-            }
-
-            if leftFound.count == layout.leftXs.count && rightFound.count == layout.rightXs.count {
-                let nameTop = max(0.0, layout.nameY - 0.015)
-                let leftRaw = cropNormalized(cg, x: 0.01, y: nameTop, w: 0.22, h: 0.030).map { recognizeText($0, fast: true) } ?? ""
-                let rightRaw = cropNormalized(cg, x: 0.77, y: nameTop, w: 0.22, h: 0.030).map { recognizeText($0, fast: true) } ?? ""
-
-                let rightIsMe = isSelfCardLabel(rightRaw)
-                let leftIsMe = isSelfCardLabel(leftRaw)
-
-                if rightIsMe && !leftIsMe {
-                    // Dave joined opponent's game: YOU is on the right, opponent is on the left!
-                    let opp = cleanPlayerName(leftRaw)
-                    return (opp.isEmpty ? nil : opp, rightFound, leftFound)
-                } else {
-                    let opp = cleanPlayerName(rightRaw)
-                    return (opp.isEmpty ? nil : opp, leftFound, rightFound)
+        // 1. Generous full-width top-card band (10%..22% from top) with .accurate Vision OCR
+        var leftTexts: [String] = []
+        var rightTexts: [String] = []
+        if let topBand = cropNormalized(cg, x: 0.0, y: 0.10, w: 1.0, h: 0.12) {
+            let obs = recognizeTextObservations(topBand, fast: false)
+            // Sort top-to-bottom so the name line (above the badge numbers) comes first
+            let sorted = obs.sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+            for o in sorted {
+                guard let raw = o.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty else { continue }
+                // Skip pure numbers / single-letter badge tokens (e.g. "4", "13", "PS", "T")
+                let lettersOnly = raw.filter(\.isLetter)
+                guard lettersOnly.count >= 2 else { continue }
+                let cx = o.boundingBox.midX
+                if cx < 0.38 {
+                    leftTexts.append(raw)
+                } else if cx > 0.62 {
+                    rightTexts.append(raw)
                 }
             }
         }
-        return (nil, [], [])
+
+        let leftIsMe = leftTexts.contains { isSelfCardLabel($0) }
+        let rightIsMe = rightTexts.contains { isSelfCardLabel($0) }
+
+        let leftName = leftTexts.compactMap { let c = cleanPlayerName($0); return c.isEmpty ? nil : c }.first
+        let rightName = rightTexts.compactMap { let c = cleanPlayerName($0); return c.isEmpty ? nil : c }.first
+
+        // 2. Best-effort ball badge color detection (bonus — never blocks name detection!)
+        let layouts: [(y: CGFloat, leftXs: [CGFloat], rightXs: [CGFloat])] = [
+            (0.1785, [0.056, 0.151], [0.849, 0.944]),
+            (0.1641, [0.087], [0.911])
+        ]
+        var leftBalls: [BallColor] = []
+        var rightBalls: [BallColor] = []
+        for layout in layouts {
+            var lf: [BallColor] = []
+            var rf: [BallColor] = []
+            for x in layout.leftXs {
+                if let c = detectBadgeRingColor(cg, normX: x, normY: layout.y), !lf.contains(c) { lf.append(c) }
+            }
+            for x in layout.rightXs {
+                if let c = detectBadgeRingColor(cg, normX: x, normY: layout.y), !rf.contains(c) && !lf.contains(c) { rf.append(c) }
+            }
+            if lf.count == layout.leftXs.count && rf.count == layout.rightXs.count {
+                leftBalls = lf
+                rightBalls = rf
+                break
+            }
+        }
+
+        // If names were read cleanly but badge rings weren't (e.g. orange active ring), default to Blue (left) / Red (right)
+        if leftBalls.isEmpty && rightBalls.isEmpty && (leftIsMe || rightIsMe || leftName != nil || rightName != nil) {
+            leftBalls = [.blue]
+            rightBalls = [.red]
+        }
+
+        if rightIsMe && !leftIsMe {
+            return (leftName, rightBalls, leftBalls)
+        } else if leftIsMe && !rightIsMe {
+            return (rightName, leftBalls, rightBalls)
+        } else if let rightName {
+            return (rightName, leftBalls, rightBalls)
+        } else if let leftName {
+            return (leftName, rightBalls, leftBalls)
+        }
+        return (nil, leftBalls, rightBalls)
     }
 
     private static func detectBadgeRingColor(_ cg: CGImage, normX: CGFloat, normY: CGFloat) -> BallColor? {
@@ -698,8 +724,8 @@ enum OnDeviceHUDAnalyzer {
         }
 
         var samples: [Sample] = []
-        let step = 0.5 // 2 fps
-        var t = 0.25
+        let step = 1.0 // 1 fps with .accurate top-band OCR (fast even across 12 clips)
+        var t = 0.5
         while t < duration {
             let cm = CMTime(seconds: t, preferredTimescale: 600)
             if let cg = try? await generator.image(at: cm).image {
@@ -716,13 +742,13 @@ enum OnDeviceHUDAnalyzer {
                 let cards = detectTopCards(cg)
                 var opp = cards.opponentName
                 if opp == nil {
-                    if let banner = cropNormalized(cg, x: 0.18, y: 0.15, w: 0.66, h: 0.06),
-                       let parsed = parseReplayBanner(recognizeText(banner, fast: true)) {
+                    if let banner = cropNormalized(cg, x: 0.16, y: 0.14, w: 0.68, h: 0.08),
+                       let parsed = parseReplayBanner(recognizeText(banner, fast: false)) {
                         let c = cleanPlayerName(parsed.player)
                         if !c.isEmpty { opp = c }
                     }
                 }
-                if !cards.meBalls.isEmpty && !cards.otherBalls.isEmpty {
+                if opp != nil || (!cards.meBalls.isEmpty && !cards.otherBalls.isEmpty) {
                     samples.append(Sample(t: t, opp: opp, meBalls: cards.meBalls, otherBalls: cards.otherBalls))
                 }
             }
